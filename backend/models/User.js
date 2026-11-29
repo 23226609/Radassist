@@ -19,6 +19,8 @@ const userSchema = new mongoose.Schema(
     // A patient account is tied to exactly one patient record, and sees only that patient's cases.
     patientId: { type: String, default: '', trim: true },
     isActive: { type: Boolean, default: true },
+    // When this user's last email digest went out. Digests only include notices created after it.
+    lastDigestAt: { type: Date, default: null },
   },
   { timestamps: true }
 );

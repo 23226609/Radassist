@@ -652,17 +652,21 @@ function buildApp() {
         assert.strictEqual((await secondAs('CASE-API-NONE')).status, 404);
       });
 
-      await test('no film, a report still generating, or no saved draft is a 400 and Azure is not called', async () => {
+      await test('no film is a 400 and Azure is not called; a pending case with no draft yet is allowed; an endorsed report is refused', async () => {
         await mkCase('CASE-API-S2', { imageId: null });
-        await mkCase('CASE-API-S3', { analysisState: 'running' });
-        await mkCase('CASE-API-S4', { reportText: '', findingTags: [] });
+        await mkCase('CASE-API-S3', { status: 'pending', analysisState: 'running', reportText: '', findingTags: [] });
+        await mkCase('CASE-API-S4', { status: 'finalized' });
         azureCalls.length = 0;
-        for (const [id, why] of [['CASE-API-S2', /no x-ray image/i], ['CASE-API-S3', /still generating/i], ['CASE-API-S4', /no saved draft/i]]) {
-          const res = await secondAs(id);
-          assert.strictEqual(res.status, 400, id);
-          assert.match(res.body.error, why);
-        }
+        const noFilm = await secondAs('CASE-API-S2');
+        assert.strictEqual(noFilm.status, 400);
+        assert.match(noFilm.body.error, /no x-ray image/i);
         assert.strictEqual(azureCalls.length, 0);
+        const pending = await secondAs('CASE-API-S3');
+        assert.strictEqual(pending.status, 200, JSON.stringify(pending.body));
+        assert.ok(pending.body.secondOpinion, 'the Second Reader runs while the case is still pending');
+        const endorsed = await secondAs('CASE-API-S4');
+        assert.strictEqual(endorsed.status, 400);
+        assert.match(endorsed.body.error, /endorsed/i);
       });
 
       await test('a film Azure cannot read (wrong type) is a 400 and nothing is stored', async () => {
@@ -826,16 +830,18 @@ function buildApp() {
         azureReply = soReply;
       });
 
-      await test('an admin can run it, a re-run replaces the old answer, and it works on an endorsed report without reopening it', async () => {
+      await test('an admin can run it and a re-run replaces the old answer; an endorsed report refuses another run and keeps the saved answer', async () => {
         azureReply = (body) => (isSecondOpinion(body) ? { ...SO_REPLY, diagnosis: 'No acute abnormality' } : GOOD_REPLY);
         assert.strictEqual((await secondAs('CASE-API-S1', 'admin')).status, 200);
         assert.strictEqual((await stored('CASE-API-S1')).fusionResult.diagnosis, 'No acute abnormality');
         await Case.updateOne({ caseId: 'CASE-API-S1' }, { $set: { status: 'finalized', finalizedAt: new Date(), finalizedBy: 'RAD' } });
         azureReply = soReply;
-        assert.strictEqual((await secondAs('CASE-API-S1')).status, 200);
+        const again = await secondAs('CASE-API-S1');
+        assert.strictEqual(again.status, 400);
+        assert.match(again.body.error, /endorsed/i);
         const done = await stored('CASE-API-S1');
         assert.strictEqual(done.status, 'finalized');
-        assert.strictEqual(done.fusionResult.diagnosis, 'Right lower lobe pneumonia');
+        assert.strictEqual(done.fusionResult.diagnosis, 'No acute abnormality');
       });
 
       await test('the second opinion reaches no one but the radiologist and admin: case, list, technician, doctor and share link', async () => {
@@ -848,7 +854,7 @@ function buildApp() {
         assert.strictEqual(shared.status, 200, JSON.stringify(shared.body));
         assert.ok(!hidden.test(JSON.stringify(shared.body)) && !/laySummary/.test(JSON.stringify(shared.body)), 'share link');
         const rad = await api('GET', '/api/cases/CASE-API-S1', { token: tokens.radiologist });
-        assert.strictEqual(rad.body.case.fusionResult.diagnosis, 'Right lower lobe pneumonia');
+        assert.strictEqual(rad.body.case.fusionResult.diagnosis, 'No acute abnormality');
       });
 
       await test('two runs at once leave one complete answer', async () => {
@@ -859,6 +865,56 @@ function buildApp() {
         const f = (await stored('CASE-API-S8')).fusionResult;
         assert.strictEqual(f.diagnosis, 'Right lower lobe pneumonia');
         assert.strictEqual(f.differentials.length, 2);
+      });
+
+      await test('when a case becomes Pending the Second Reader starts from the film and chart, never the report, and does not notify', async () => {
+        await mkCase('CASE-API-AUTO');
+        const seen = [];
+        const agents = [];
+        const { queueSecondReader } = backend('utils/secondReaderJob');
+        const state = await queueSecondReader('CASE-API-AUTO', 'USR-TECH', {
+          configured: true,
+          downloadImage: async () => ({ buffer: Buffer.from('png'), contentType: 'image/png' }),
+          secondOpinion: async (input) => {
+            seen.push(input);
+            return { summary: 'Clear film.', diagnosis: 'No acute abnormality', differentials: [], suggested_next_step: 'No further imaging.' };
+          },
+          runAgent: async (input) => { agents.push(input); },
+        });
+        assert.strictEqual(state, 'done');
+        assert.strictEqual(seen.length, 1);
+        assert.deepStrictEqual(Object.keys(seen[0]).sort(), ['caseId', 'history', 'image', 'patientId']);
+        assert.ok(!JSON.stringify(seen[0]).includes(CURV_MARK), 'CURV text is not given to the Second Reader');
+        assert.strictEqual(agents.length, 1);
+        assert.strictEqual(agents[0].allowNotify, false);
+        assert.strictEqual(agents[0].caseDoc.fusionResult.diagnosis, 'No acute abnormality');
+        const saved = await stored('CASE-API-AUTO');
+        assert.strictEqual(saved.secondOpinionState, 'done');
+        assert.strictEqual(saved.fusionResult.diagnosis, 'No acute abnormality');
+        assert.strictEqual(saved.status, 'pending_approve');
+        assert.ok(saved.reportText.includes(CURV_MARK), 'the draft report is unchanged');
+      });
+
+      await test('a later automatic run leaves a stored diagnosis alone, and an endorsed case or a case with no film is skipped', async () => {
+        const seen = [];
+        const { queueSecondReader } = backend('utils/secondReaderJob');
+        const again = await queueSecondReader('CASE-API-AUTO', 'USR-TECH', {
+          configured: true,
+          downloadImage: async () => { throw new Error('should not read the film again'); },
+          secondOpinion: async (input) => { seen.push(input); },
+          runAgent: async () => { throw new Error('should not look up evidence again'); },
+        });
+        assert.strictEqual(again, 'done');
+        assert.strictEqual(seen.length, 0);
+        await mkCase('CASE-API-AUTO-END', { status: 'finalized' });
+        await mkCase('CASE-API-AUTO-NOFILM', { imageId: null });
+        for (const id of ['CASE-API-AUTO-END', 'CASE-API-AUTO-NOFILM']) {
+          assert.strictEqual(await queueSecondReader(id, 'USR-TECH', {
+            configured: true,
+            secondOpinion: async () => { seen.push(id); },
+          }), '');
+        }
+        assert.strictEqual(seen.length, 0);
       });
     } finally {
       globalThis.fetch = realFetch;

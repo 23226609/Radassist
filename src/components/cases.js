@@ -643,6 +643,33 @@ export async function renderCasePage({ target }) {
     }
   }
 
+  function secondReaderCard() {
+    if (!localCase || !canRemark() || localCase.status === "finalized") return null;
+    const opinion = localCase.fusionResult && typeof localCase.fusionResult.diagnosis === "string"
+      ? localCase.fusionResult
+      : null;
+    const running = localCase.secondOpinionState === "running";
+    const failed = localCase.secondOpinionState === "failed";
+    if (!opinion && !running && !failed) return null;
+    return el("section", { id: "case-second-reader", class: "card mt-5" },
+      el("h2", { class: "text-lg font-bold text-slate-900" }, "Second Reader"),
+      running
+        ? el("p", { id: "case-second-reader-working", class: "mt-3 text-sm font-semibold text-slate-600" },
+          "Started when this case became Pending. Reading the X-ray and the patient chart.")
+        : null,
+      failed && !opinion
+        ? el("p", { class: "mt-3 text-sm text-red-700" }, localCase.secondOpinionError || "The Second Reader did not finish.")
+        : null,
+      opinion
+        ? el("div", { class: "mt-3 text-sm text-slate-800" },
+          el("p", {}, el("b", {}, "Diagnosis: "), String(opinion.diagnosis)),
+          opinion.summary ? el("p", { class: "mt-2 whitespace-pre-wrap" }, String(opinion.summary)) : null)
+        : null,
+      el("p", { class: "mt-2 text-xs text-slate-500" },
+        "Reference only. It has not seen the report, and it does not change it. Open Review X-ray for the full note.")
+    );
+  }
+
   function paint() {
     const edit = canRemark();
     const findings = localCase?.findings || [];
@@ -754,6 +781,8 @@ export async function renderCasePage({ target }) {
                 )
               : null,
 
+            secondReaderCard(),
+
             el("section", { class: "card mt-5" },
               el("h2", { class: "text-lg font-bold text-slate-900" }, "Remarks"),
               edit
@@ -782,4 +811,19 @@ export async function renderCasePage({ target }) {
   }
 
   paint();
+
+  if (localCase?.secondOpinionState === "running") {
+    const timer = setInterval(async () => {
+      if (target.isConnected === false) {
+        clearInterval(timer);
+        return;
+      }
+      try {
+        const data = await api.getCase(localCase.caseId || localCase._id);
+        localCase = unwrapLegacyReport(data.case || data);
+        paint();
+        if (localCase.secondOpinionState !== "running") clearInterval(timer);
+      } catch { /* the next tick tries again */ }
+    }, 2000);
+  }
 }

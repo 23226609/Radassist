@@ -72,6 +72,7 @@ export function parseHash(hash = currentHash()) {
   if (head === "requests") return { page: "requests" };
   if (head === "my-appointments") return { page: "my-appointments" };
   if (head === "my-reports") return { page: "my-reports", selectedCaseId: parts[1] || null };
+  if (head === "notifications") return { page: "notifications" };
   if (head === "new") return { page: "new" };
   return { page: "dashboard" };
 }
@@ -109,6 +110,7 @@ export function hashFor(s = state) {
     case "requests": return "#/requests";
     case "my-appointments": return "#/my-appointments";
     case "my-reports": return s.selectedCaseId ? `#/my-reports/${encodeURIComponent(s.selectedCaseId)}` : "#/my-reports";
+    case "notifications": return "#/notifications";
     default: return "#/dashboard";
   }
 }

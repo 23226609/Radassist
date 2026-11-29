@@ -549,8 +549,12 @@ export async function renderReviewPage({ target }) {
     genPoll = null;
   }
 
+  function secondReaderRunning(c = localCase) {
+    return c?.secondOpinionState === "running";
+  }
+
   function watchGenerating() {
-    if (genPoll || signal.aborted || leaving || !(isGenerating(localCase) || placingBoxes(localCase))) return;
+    if (genPoll || signal.aborted || leaving || !(isGenerating(localCase) || placingBoxes(localCase) || secondReaderRunning())) return;
     genPoll = setInterval(() => {
       if (signal.aborted || leaving) {
         stopGeneratingWatch();
@@ -627,6 +631,7 @@ export async function renderReviewPage({ target }) {
     if (!caseId || signal.aborted || leaving) return;
     if (reportDirty || remarksDirty) return;
     const wasGenerating = isGenerating(localCase);
+    const wasReading = secondReaderRunning();
     try {
       const data = await api.getCase(caseId, { signal });
       if (signal.aborted || leaving) return;
@@ -635,7 +640,11 @@ export async function renderReviewPage({ target }) {
       localCase = adopt(localCase);
       syncRemarksFromCase();
       if (wasGenerating && !isGenerating(localCase)) toast("Draft ready — pending approve.");
-      if (isGenerating(localCase) || placingBoxes(localCase)) watchGenerating();
+      if (wasReading && !secondReaderRunning() && localCase.fusionResult?.diagnosis) {
+        showSecondOpinion = true;
+        toast("Second Reader ready.");
+      }
+      if (isGenerating(localCase) || placingBoxes(localCase) || secondReaderRunning()) watchGenerating();
       else stopGeneratingWatch();
       // Sync the cache so the rest of the app sees the same case.
       const idx = state.cases.findIndex(
@@ -1417,7 +1426,7 @@ export async function renderReviewPage({ target }) {
   // saved draft: unsaved edits must be saved first. The server gives the AI the film and the
   // patient's chart, never the report. The answer is shown as plain text and changes nothing.
   async function runSecondOpinion() {
-    if (soRunning || isGenerating(localCase) || !canEditReport(state.user)) return;
+    if (soRunning || !canEditReport(state.user) || localCase.status === "finalized") return;
     if (tagsDirty || remarksDirty || boxesDirty || measuresDirty || reportDirty) {
       showNotice("Press Save draft first. The Second Reader runs on the saved draft.");
       return;
@@ -1567,6 +1576,10 @@ export async function renderReviewPage({ target }) {
     const awaitingAi = isAwaitingAi(localCase);
     const showProvenance = canEditReport(state.user) && localCase.status !== "finalized";
     const edit = !generating && canEditReport(state.user) && localCase.status !== "finalized";
+    // The Second Reader is for the draft. It is ready from pending (while CURV is still writing,
+    // since it never reads that report) and it is not shown once the report is endorsed.
+    const secondReady = canEditReport(state.user) && localCase.status !== "finalized";
+    const autoRunning = localCase.secondOpinionState === "running";
     const canRemark = !generating && canEditReport(state.user);
     const canFlag = canEditReport(state.user);
     const boxes = filmBoxes(localCase);
@@ -1607,7 +1620,7 @@ export async function renderReviewPage({ target }) {
 
     // The open panel shares the column with the report. The report keeps a readable height and the
     // column scrolls; with the panel closed the layout is exactly what it was before.
-    const soOpen = showSecondOpinion && Boolean(second) && !generating && !awaitingAi && canEditReport(state.user);
+    const soOpen = showSecondOpinion && Boolean(second) && secondReady;
 
     // The agent's evidence counts only if it was searched for the diagnosis shown now. The server
     // keeps the diagnosis a search was made for in the saved search.
@@ -1667,8 +1680,7 @@ export async function renderReviewPage({ target }) {
 
     // Plain text only: no Accept, no Edit. The radiologist edits the report in Findings above.
     function secondOpinionPanel() {
-      if (generating || awaitingAi || !canEditReport(state.user)) return null;
-      if (!second && !edit) return null;
+      if (!secondReady) return null;
       const listOf = (v) => (Array.isArray(v) ? v.map((x) => String(x ?? "").trim()).filter(Boolean) : []);
       const diffs = (Array.isArray(second?.differentials) ? second.differentials : [])
         .filter((d) => d && typeof d === "object" && String(d.diagnosis || "").trim());
@@ -1677,19 +1689,22 @@ export async function renderReviewPage({ target }) {
         el("div", { class: "flex flex-wrap items-center justify-between gap-2" },
           el("div", { class: "flex flex-wrap items-center gap-1.5" },
             el("h2", { class: "text-base font-bold text-slate-900" }, "Second Reader"),
-            el("span", { class: "text-xs text-slate-500" }, second ? `Likely: ${second.diagnosis}` : "Not run yet")
+            el("span", { class: "text-xs text-slate-500" },
+              second ? `Likely: ${second.diagnosis}` : autoRunning ? "Reading the film…" : "Not run yet")
           ),
           el("div", { class: "flex items-center gap-1.5" },
-            edit && el("button", {
+            secondReady && el("button", {
               id: "run-second-opinion",
               type: "button",
               class: btnLight,
-              disabled: busy || unsavedDraft || reportDirty,
-              title: unsavedDraft || reportDirty
+              disabled: busy || autoRunning || unsavedDraft || reportDirty,
+              title: autoRunning
+                ? "The Second Reader started when this case became Pending."
+                : unsavedDraft || reportDirty
                 ? "Press Save draft first. The Second Reader runs on the saved draft."
                 : "An independent AI reads the X-ray and the patient chart, then similar cases and guidelines are looked up for its diagnosis. It does not see the report. Nothing in the report or on the film is changed.",
               onClick: runSecondOpinion,
-            }, soRunning ? "Working…" : second ? "Run again" : "Run Second Reader"),
+            }, soRunning || autoRunning ? "Working…" : second ? "Run again" : "Run Second Reader"),
             second && el("button", {
               id: "toggle-second-opinion",
               type: "button",
@@ -1701,11 +1716,13 @@ export async function renderReviewPage({ target }) {
         ),
         (showSecondOpinion && second || !second) && el("p", { id: "so-subtitle", class: "mt-0.5 text-xs text-slate-500" },
           "A different AI from CURV. CURV reads the image only — this reader also reads medical history, medicines, labs and sepsis screen. It has not seen CURV's report."),
-        soRunning && el("p", { id: "second-opinion-working", role: "status", class: "mt-1 animate-pulse text-xs font-semibold text-slate-600" },
+        (soRunning || autoRunning) && el("p", { id: "second-opinion-working", role: "status", class: "mt-1 animate-pulse text-xs font-semibold text-slate-600" },
           soStage === "agent"
             ? "Looking up similar cases and guidelines for the diagnosis. This usually takes 20 to 60 seconds."
+            : autoRunning
+            ? "Started when this case became Pending. Reading the X-ray and the patient chart."
             : "Reading the X-ray and the patient chart. This usually takes 15 to 30 seconds."),
-        edit && !second && !soRunning && (unsavedDraft || reportDirty) && el("p", { id: "second-opinion-save-first", class: "mt-1 text-xs text-slate-500" },
+        secondReady && !second && !soRunning && (unsavedDraft || reportDirty) && el("p", { id: "second-opinion-save-first", class: "mt-1 text-xs text-slate-500" },
           "Save the draft, then run the Second Reader."),
         showSecondOpinion && second && el("div", { id: "second-opinion-body", class: "mt-1" },
           part("so-summary", "Summary", String(second.summary || "—")),

@@ -10,6 +10,7 @@ const connectDB = require('./config/db');
 const errorHandler = require('./middleware/errorHandler');
 const ApiError = require('./utils/ApiError');
 const { syncNotifyReady } = require('./utils/agentTools');
+const { startDigestScheduler } = require('./utils/notificationCentre');
 
 const authRoutes = require('./routes/auth');
 const userRoutes = require('./routes/users');
@@ -63,6 +64,7 @@ app.use('/api/share', require('./routes/share'));
 app.use('/api/audit-logs', auditRoutes);
 app.use('/api/stats', statsRoutes);
 app.use('/api/appointments', require('./routes/appointments'));
+app.use('/api/notifications', require('./routes/notifications'));
 
 // 404
 app.use('*', (req, res, next) => next(ApiError.notFound(`Route ${req.originalUrl} not found`)));
@@ -92,6 +94,9 @@ async function start() {
   } catch (err) {
     console.error('Could not record when notification email became ready:', err.message);
   }
+
+  // Once a minute, send a role's digest if that clock time has passed and there is something new.
+  startDigestScheduler();
 
   const PORT = process.env.PORT || 5002;
   app.listen(PORT, () => {

@@ -5,7 +5,7 @@
 //   1. The list of the patient's own reports, newest first. Each is a button named by its date (2026/11/26)
 //      with the exam type under it. No case ID.
 //   2. After a date is chosen: that report in two columns on one screen (plain language left, report right),
-//      a "← Back to all reports" button, and a "Download PDF" button.
+//      a "← Back to all reports" button, "Download PDF", and optional "View X-ray".
 // A patient with exactly one report goes straight to it.
 
 import { el, mount } from "../dom.js";
@@ -13,13 +13,34 @@ import { state, setPage } from "../state.js";
 import { api } from "../api.js";
 import { emptyState } from "../lib/ui.js";
 import { svgIcon } from "./icons.js";
-import { patientReportView } from "./laySummary.js";
+import { patientReportView, plainLabelForHighlight } from "./laySummary.js";
 import { reportChoiceList, reportDate, examLabel, sortReports } from "./patientReportNav.js";
 import { downloadPatientReportPdf } from "../lib/patientReportPdf.js";
 
 // The last list the server gave this patient, so a re-render does not flash an empty page. It is kept
 // per user, so a different patient signing in on the same screen never sees it.
 let last = { userId: "", cases: null };
+
+const XRAY_UI = {
+  english: {
+    view: "View X-ray",
+    close: "Close",
+    highlight: "Highlight areas mentioned in summary",
+    note: "X-ray images can look complex; this view is for reference only and should be interpreted by your doctor.",
+    loading: "Loading X-ray…",
+    missing: "This report has no X-ray image on file.",
+    failed: "Could not load the X-ray.",
+  },
+  traditionalChinese: {
+    view: "查看X光片",
+    close: "關閉",
+    highlight: "標示摘要提及的範圍",
+    note: "X光片看起來可能較複雜；此畫面僅供參考，應由醫生解讀。",
+    loading: "正在載入X光片…",
+    missing: "此報告沒有X光片。",
+    failed: "無法載入X光片。",
+  },
+};
 
 export function renderMyReportsPage({ target }) {
   const userId = String(state.user?.userId || state.user?.username || "");
@@ -30,9 +51,25 @@ export function renderMyReportsPage({ target }) {
   let lang = "english";
   let pdfBusy = false;
   let pdfError = "";
+  let xrayOpen = false;
+  let xrayHighlight = false;
+  let xrayUrl = "";
+  let xrayError = "";
+  let xrayLoading = false;
 
   const choose = (caseId) => setPage("my-reports", { selectedCaseId: caseId, patientBrowse: false });
-  const back = () => setPage("my-reports", { selectedCaseId: null, patientBrowse: true });
+  const back = () => {
+    xrayOpen = false;
+    revokeXray();
+    setPage("my-reports", { selectedCaseId: null, patientBrowse: true });
+  };
+
+  function revokeXray() {
+    if (xrayUrl) {
+      try { URL.revokeObjectURL(xrayUrl); } catch { /* linkedom */ }
+      xrayUrl = "";
+    }
+  }
 
   async function load() {
     error = "";
@@ -64,6 +101,40 @@ export function renderMyReportsPage({ target }) {
     }
   }
 
+  async function openXray(current) {
+    const ui = XRAY_UI[lang] || XRAY_UI.english;
+    xrayOpen = true;
+    xrayError = "";
+    xrayHighlight = false;
+    if (!current.imageId) {
+      xrayError = ui.missing;
+      paint();
+      return;
+    }
+    if (xrayUrl) {
+      paint();
+      return;
+    }
+    xrayLoading = true;
+    paint();
+    try {
+      const blob = await api.fetchImage(current.imageId);
+      revokeXray();
+      xrayUrl = URL.createObjectURL(blob);
+    } catch (err) {
+      xrayError = err.message || ui.failed;
+    } finally {
+      xrayLoading = false;
+      paint();
+    }
+  }
+
+  function closeXray() {
+    xrayOpen = false;
+    xrayHighlight = false;
+    paint();
+  }
+
   // Which report is open: the one chosen, or the only one the patient has (unless they pressed Back).
   function openReport() {
     const chosen = cases.find((c) => c.caseId === state.selectedCaseId);
@@ -71,27 +142,109 @@ export function renderMyReportsPage({ target }) {
     return cases.length === 1 && !state.patientBrowse ? cases[0] : null;
   }
 
+  function xrayModal(current) {
+    const ui = XRAY_UI[lang] || XRAY_UI.english;
+    const glossary = current?.laySummary?.[lang]?.glossary;
+    const highlights = Array.isArray(current.filmHighlights) ? current.filmHighlights : [];
+    return el("div", {
+      id: "xray-modal",
+      class: "fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 sm:p-6",
+      role: "dialog",
+      "aria-modal": "true",
+      "aria-label": ui.view,
+      onClick: (e) => { if (e.target === e.currentTarget) closeXray(); },
+    },
+      el("div", { class: "flex max-h-full w-full max-w-3xl flex-col overflow-hidden rounded-xl bg-white shadow-xl" },
+        el("div", { class: "flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3" },
+          el("h2", { class: "text-base font-bold text-slate-900" }, ui.view),
+          el("button", {
+            id: "xray-modal-close",
+            type: "button",
+            class: "rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50",
+            onClick: closeXray,
+          }, ui.close)
+        ),
+        el("div", { class: "min-h-0 flex-1 overflow-y-auto px-4 py-3" },
+          xrayLoading
+            ? el("p", { class: "py-10 text-center text-sm text-slate-500" }, ui.loading)
+            : null,
+          xrayError
+            ? el("p", { id: "xray-modal-error", class: "rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700" }, xrayError)
+            : null,
+          xrayUrl
+            ? el("div", { class: "mx-auto w-fit max-w-full" },
+              el("div", { class: "relative inline-block max-w-full" },
+                el("img", {
+                  id: "xray-modal-image",
+                  src: xrayUrl,
+                  alt: "Chest X-ray",
+                  class: "block max-h-[60vh] w-auto max-w-full rounded border border-slate-200 bg-black object-contain",
+                }),
+                xrayHighlight
+                  ? el("div", { id: "xray-highlight-layer", class: "pointer-events-none absolute inset-0" },
+                    ...highlights.map((h, i) => {
+                      const [l, t, w, ht] = h.bbox;
+                      return el("div", {
+                        class: "absolute rounded border-2 border-amber-400 bg-amber-300/20",
+                        style: { left: `${l}%`, top: `${t}%`, width: `${w}%`, height: `${ht}%` },
+                      },
+                        el("span", {
+                          class: "absolute left-0 top-0 max-w-[12rem] truncate rounded-br bg-amber-500/90 px-1.5 py-0.5 text-[10px] font-semibold text-white",
+                        }, plainLabelForHighlight(h, glossary, lang) || String(i + 1))
+                      );
+                    })
+                  )
+                  : null
+              )
+            )
+            : null,
+          el("label", { class: "mt-4 flex cursor-pointer items-center gap-2 text-sm text-slate-700" },
+            el("input", {
+              id: "xray-highlight-toggle",
+              type: "checkbox",
+              checked: xrayHighlight,
+              onChange: (e) => { xrayHighlight = Boolean(e.target.checked); paint(); },
+            }),
+            ui.highlight
+          ),
+          el("p", { id: "xray-modal-note", class: "mt-3 text-xs leading-relaxed text-slate-500" }, ui.note)
+        )
+      )
+    );
+  }
+
   function reportBar(current) {
     // A PDF is made only from an endorsed report.
     const canPdf = current.status === "finalized";
-    return el("div", { id: "report-bar", class: "flex shrink-0 flex-wrap items-center gap-2" },
+    const ui = XRAY_UI[lang] || XRAY_UI.english;
+    const canFilm = Boolean(current.imageId || current.imageUrl);
+    return el("div", { id: "report-bar", class: "flex shrink-0 flex-wrap items-center gap-3 rounded-xl border border-slate-200/90 bg-white px-4 py-3 shadow-sm" },
       el("button", {
         id: "back-to-reports",
         type: "button",
-        class: "flex items-center gap-1 rounded border border-gray-400 bg-white px-3 py-1.5 text-sm font-semibold text-slate-800 hover:bg-gray-100",
+        class: "inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-sm font-semibold text-slate-700 transition hover:border-slate-300 hover:bg-slate-100 hover:text-slate-900",
         onClick: back,
       }, svgIcon("arrow-left", { size: 14 }), "Back to all reports"),
-      el("h1", { class: "text-lg font-bold text-ha-blue" },
+      el("div", { class: "hidden h-5 w-px bg-slate-200 sm:block", "aria-hidden": "true" }),
+      el("h1", { class: "flex flex-wrap items-center gap-2 text-lg font-bold tracking-tight tabular-nums text-slate-900" },
         reportDate(current) || "Report",
-        el("span", { class: "ml-2 text-xs font-normal text-gray-500" }, examLabel(current))),
-      el("div", { class: "ml-auto flex items-center gap-2" },
-        pdfError ? el("span", { id: "pdf-error", class: "text-xs text-red-700" }, pdfError) : null,
+        el("span", { class: "rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600" }, examLabel(current))),
+      el("div", { class: "ml-auto flex flex-wrap items-center gap-2.5" },
+        pdfError ? el("span", { id: "pdf-error", class: "text-xs font-medium text-red-700" }, pdfError) : null,
+        canFilm
+          ? el("button", {
+            id: "view-xray",
+            type: "button",
+            class: "inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-semibold text-slate-800 shadow-sm transition hover:bg-slate-50",
+            onClick: () => openXray(current),
+          }, svgIcon("image", { size: 14 }), ui.view)
+          : null,
         canPdf
           ? el("button", {
             id: "download-pdf",
             type: "button",
             disabled: pdfBusy,
-            class: "flex items-center gap-1 rounded bg-ha-blue px-3 py-1.5 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-60",
+            class: "inline-flex items-center gap-1.5 rounded-lg bg-ha-blue px-3.5 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-900 disabled:opacity-60",
             onClick: () => download(current),
           }, svgIcon("download", { size: 14 }), pdfBusy ? "Making PDF…" : "Download PDF")
           : null)
@@ -100,7 +253,7 @@ export function renderMyReportsPage({ target }) {
 
   function paint() {
     const current = openReport();
-    const shell = "flex h-full min-h-0 w-full flex-col gap-2 overflow-y-auto px-1 py-1 md:overflow-hidden";
+    const shell = "mx-auto flex h-full min-h-0 w-full max-w-6xl flex-col gap-4 overflow-y-auto px-4 py-5 sm:px-6 md:overflow-hidden";
 
     if (current) {
       mount(target, el("div", { id: "my-reports", class: shell },
@@ -110,18 +263,31 @@ export function renderMyReportsPage({ target }) {
           lang,
           onLang: (key) => { lang = key; paint(); },
           onRefresh: load,
-        })
+        }),
+        xrayOpen ? xrayModal(current) : null
       ));
       return;
     }
 
-    mount(target, el("div", { id: "my-reports", class: `${shell} md:overflow-y-auto` },
-      el("div", { class: "flex shrink-0 flex-wrap items-baseline gap-x-3" },
-        el("h1", { class: "text-xl font-bold text-ha-blue" }, "My reports"),
-        state.user?.name ? el("p", { class: "text-slate-500" }, `Signed in as ${state.user.name}`) : null
+    mount(target, el("div", { id: "my-reports", class: `${shell} max-w-5xl md:overflow-y-auto` },
+      el("div", { class: "flex shrink-0 flex-wrap items-end justify-between gap-3 border-b border-slate-200/80 pb-4" },
+        el("div", {},
+          el("h1", { class: "text-2xl font-bold tracking-tight text-slate-900" }, "My reports"),
+          state.user?.name
+            ? el("p", { class: "mt-1 text-sm text-slate-500" }, `Signed in as ${state.user.name}`)
+            : null
+        ),
+        cases.length
+          ? el("span", { class: "inline-flex items-center rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-600" },
+            cases.length === 1 ? "1 report" : `${cases.length} reports`)
+          : null
       ),
-      loading ? el("p", { class: "text-sm text-slate-500" }, "Loading…") : null,
-      error ? el("p", { id: "my-reports-error", class: "rounded-lg bg-red-50 p-3 text-sm text-red-700" }, error) : null,
+      loading
+        ? el("div", { class: "rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500 shadow-sm" }, "Loading…")
+        : null,
+      error
+        ? el("p", { id: "my-reports-error", class: "rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700" }, error)
+        : null,
       !loading && !error && !cases.length
         ? emptyState({ title: "You have no reports yet", hint: "A report appears here after your doctor's radiologist has reviewed it.", icon: "file-text" })
         : null,

@@ -10,6 +10,8 @@ import { canUpload, canSeeAudit, isAdmin, isPatient, isTechnician, roleOf } from
 
 let requestCount = 0;
 let requestPoll = null;
+let unreadNote = 0;
+let notePoll = null;
 
 function paintRequestCount() {
   const slot = document.getElementById("request-count");
@@ -32,6 +34,33 @@ function watchRequests() {
   };
   load();
   if (!requestPoll) requestPoll = setInterval(load, 60000);
+}
+
+function paintNotificationCount() {
+  const btn = document.getElementById("notification-bell");
+  const slot = document.getElementById("notification-count");
+  if (btn) btn.setAttribute("aria-label", unreadNote > 0 ? `${unreadNote} unread notifications` : "Notifications");
+  if (!slot) return;
+  const label = unreadNote > 99 ? "99+" : String(unreadNote);
+  slot.textContent = unreadNote > 0 ? label : "";
+  slot.classList.toggle("hidden", unreadNote < 1);
+}
+
+export function refreshNotificationBell() {
+  if (!state.user) return;
+  api.listNotifications({ page: 1, limit: 1 }).then((data) => {
+    unreadNote = Number(data?.unread) || 0;
+    paintNotificationCount();
+  }).catch(() => { /* leave the last count */ });
+}
+
+function watchNotifications() {
+  if (!state.user) return;
+  refreshNotificationBell();
+  if (!notePoll) {
+    notePoll = setInterval(refreshNotificationBell, 60000);
+    if (notePoll.unref) notePoll.unref();
+  }
 }
 
 function go(page) {
@@ -86,7 +115,7 @@ function deptCode(user) {
 }
 
 function sidebar({ drawer = false } = {}) {
-  // A patient has one module.
+  // A patient has two modules: My appointments and My reports.
   const patientOnly = isPatient(state.user);
   const index = [
     { page: "patients", icon: "users", label: "Patient Master" },
@@ -136,13 +165,14 @@ function sidebar({ drawer = false } = {}) {
 export function Shell({ onLogout }) {
   bindListHotkeys();
   watchRequests();
+  watchNotifications();
   const user = state.user || {};
   // Reporting needs the film, report and remarks in one screen, so the
   // modules column becomes a drawer behind a Menu button and the shell is
   // pinned to the window height.
   const focus = state.page === "review";
   // Work lists and registration stay inside the window, with no page scroll.
-  const pinned = focus || state.page === "dashboard" || state.page === "cases" || state.page === "requests" || state.page === "new" || state.page === "patient" || state.page === "monitor" || state.page === "my-reports" || state.page === "my-appointments";
+  const pinned = focus || state.page === "dashboard" || state.page === "cases" || state.page === "requests" || state.page === "new" || state.page === "patient" || state.page === "monitor" || state.page === "my-reports" || state.page === "my-appointments" || state.page === "notifications";
   const main = el("div", { class: pinned ? "flex h-full min-h-0 min-w-0 flex-col" : "min-w-0 flex-1 overflow-auto" });
   const modules = sidebar({ drawer: focus });
   const backdrop = focus
@@ -164,22 +194,42 @@ export function Shell({ onLogout }) {
     backdrop?.classList.toggle("hidden", !open);
     menuButton?.setAttribute("aria-expanded", open ? "true" : "false");
   }
+  const patientPortal = isPatient(user);
   const root = el("div", { class: `flex ${pinned ? "h-screen" : "min-h-screen"} flex-col bg-gray-200 font-sans text-sm text-slate-900` },
     el("header", { class: "z-10 flex flex-wrap items-center justify-between gap-2 border-b-4 border-[#d9d3bc] bg-ha-paper p-2 text-stone-900 shadow-md" },
       el("div", { class: "flex min-w-0 items-center gap-2" },
         menuButton,
         svgIcon("activity", { size: 20, class: "shrink-0" }),
-        el("h1", { class: "truncate text-sm font-bold tracking-wide sm:text-lg" },
-          "Clinical Management System ",
-          el("span", { class: "hidden lg:inline" }, "· RadAssist")
-        ),
-        el("span", { class: "ml-2 hidden rounded border border-[#d9d3bc] bg-white px-2 py-0.5 text-xs font-bold text-stone-800 sm:inline" }, "INPATIENT")
+        patientPortal
+          ? el("h1", { class: "truncate text-sm font-bold tracking-wide sm:text-lg" }, "RadAssist · Patient Portal")
+          : el("h1", { class: "truncate text-sm font-bold tracking-wide sm:text-lg" },
+            "Clinical Management System ",
+            el("span", { class: "hidden lg:inline" }, "· RadAssist")
+          ),
+        patientPortal
+          ? null
+          : el("span", { class: "ml-2 hidden rounded border border-[#d9d3bc] bg-white px-2 py-0.5 text-xs font-bold text-stone-800 sm:inline" }, "INPATIENT")
       ),
       el("div", { class: "flex items-center gap-2 text-xs sm:gap-4 sm:pr-2" },
         el("span", { class: "hidden xl:inline" }, `User: ${user.name || "—"}`),
-        el("span", { class: "hidden capitalize xl:inline" }, user.role || ""),
-        el("span", { class: "hidden xl:inline" }, `Dept: ${deptCode(user)}`),
-        el("span", { class: "hidden xl:inline" }, "Workstation: Demo radiology"),
+        patientPortal ? null : el("span", { class: "hidden capitalize xl:inline" }, user.role || ""),
+        patientPortal ? null : el("span", { class: "hidden xl:inline" }, `Dept: ${deptCode(user)}`),
+        patientPortal ? null : el("span", { class: "hidden xl:inline" }, "Workstation: Demo radiology"),
+        el("button", {
+          id: "notification-bell",
+          type: "button",
+          class: "relative flex items-center rounded border border-stone-400 bg-white p-1.5 text-stone-800 hover:bg-[#e4dfcc] focus:outline-none focus:ring-2 focus:ring-stone-300",
+          "aria-label": unreadNote > 0 ? `${unreadNote} unread notifications` : "Notifications",
+          onClick: () => setPage("notifications"),
+        },
+          svgIcon("bell", { size: 16 }),
+          el("span", {
+            id: "notification-count",
+            class: unreadNote > 0
+              ? "absolute -right-1.5 -top-1.5 min-w-4 rounded-full bg-red-600 px-1 text-center text-[10px] font-bold leading-4 text-white"
+              : "absolute -right-1.5 -top-1.5 hidden min-w-4 rounded-full bg-red-600 px-1 text-center text-[10px] font-bold leading-4 text-white",
+          }, unreadNote > 0 ? (unreadNote > 99 ? "99+" : String(unreadNote)) : "")
+        ),
         el("button", {
           type: "button",
           class: "flex items-center gap-1 rounded border border-stone-400 bg-white px-2 py-1 font-semibold text-stone-800 hover:bg-[#e4dfcc] focus:outline-none focus:ring-2 focus:ring-stone-300",

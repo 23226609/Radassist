@@ -116,6 +116,14 @@ export const api = {
   // A patient's own appointments
   listAppointments: () => request("GET", "/appointments"),
 
+  // The signed-in user's notifications. The bell asks for one page so it can read the unread count.
+  listNotifications: (params = {}) => {
+    const q = new URLSearchParams(params).toString();
+    return request("GET", `/notifications${q ? "?" + q : ""}`);
+  },
+  markNotificationRead: (id) => request("POST", `/notifications/${encodeURIComponent(id)}/read`, {}),
+  markAllNotificationsRead: () => request("POST", "/notifications/read-all", {}),
+
   // Cases
   listCases: (params = {}, opts = {}) => {
     const q = new URLSearchParams(params).toString();

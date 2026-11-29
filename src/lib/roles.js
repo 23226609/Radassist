@@ -22,10 +22,19 @@ export function isPatient(user) {
   return roleOf(user) === "patient";
 }
 
-// A patient has two pages: their appointments and their reports. Any other page asks for My reports instead.
-export const PATIENT_PAGES = ["my-appointments", "my-reports"];
+// A patient can open their appointments, their reports, and their own notifications. Any other page asks for My reports instead.
+export const PATIENT_PAGES = ["my-appointments", "my-reports", "notifications"];
 export function allowedPage(user, page) {
   return isPatient(user) && !PATIENT_PAGES.includes(page) ? "my-reports" : page;
+}
+
+// Each role lands on the screen it starts its workflow from.
+export function defaultPage(user) {
+  const r = roleOf(user);
+  if (r === "patient") return "my-reports";
+  if (r === "technician") return "requests";
+  if (r === "doctor") return "patients";
+  return "dashboard";
 }
 
 export function canRequestExam(user) {

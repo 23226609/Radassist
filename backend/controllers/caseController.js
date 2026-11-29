@@ -25,6 +25,8 @@ const { queueChartFindings } = require('../utils/chartFindings');
 const xraySlots = require('../utils/xraySlots');
 const { normalizeRole, isReferringDoctor, isTechnician, isPatient } = require('../utils/roles');
 const { queueLaySummary } = require('../utils/laySummary');
+const { enqueueSecondReader } = require('../utils/secondReaderJob');
+const notes = require('../utils/notificationCentre');
 
 let requestRules;
 function radiologyRequest() {
@@ -145,6 +147,10 @@ function sanitizeMeasurements(list) {
       if (m._id && !String(m._id).startsWith('tmp-')) row._id = m._id;
       return row;
     });
+}
+
+function notifyQuiet(work) {
+  Promise.resolve(work).catch((err) => console.error('[notifications]', err.message));
 }
 
 const UPLOAD_DIR = process.env.UPLOAD_DIR || require('os').tmpdir();
@@ -299,6 +305,7 @@ exports.createCase = catchAsync(async (req, res, next) => {
       tmpPath = writeAnalysisFile(open, film.buffer);
       await open.save();
       await addAuditLog(userId, 'CASE_CREATED', `Registered film for request ${open.caseId}`, open.caseId, null, 'pending');
+      notifyQuiet(notes.onFilmRegistered(open.caseId));
       enqueueAnalysis(open, userId, tmpPath);
     } catch (err) {
       if (tmpPath) {
@@ -364,6 +371,7 @@ exports.createCase = catchAsync(async (req, res, next) => {
     null,
     'pending'
   );
+  notifyQuiet(notes.onFilmRegistered(caseId));
   await queueAnalysis(doc, userId, film.buffer);
 
   res.status(201).json({
@@ -722,9 +730,14 @@ async function finishAnalysis({ caseId, tmpPath, patientId, age, sex, history, u
     c.analysisState = 'done';
     c.boxesState = '';
     await c.save().catch((err2) => console.error('[finishAnalysis] fallback save failed:', err2.message));
+    notifyQuiet(notes.onDraftReady(c.caseId));
+    if (c.imageId) enqueueSecondReader(c.caseId, userId);
     return;
   }
 
+  // The worklist now says Pending. The Second Reader starts on its own from the film and the chart.
+  notifyQuiet(notes.onDraftReady(c.caseId));
+  if (c.imageId) enqueueSecondReader(c.caseId, userId);
   if (wantBoxes) await placeFilmBoxes(c, userId);
 }
 
@@ -741,12 +754,13 @@ async function placeFilmBoxes(c, userId) {
     failed = true;
     console.warn('[placeFilmBoxes] Azure boxes skipped:', err.message);
   }
-  c = await Case.findOne({ caseId });
-  if (!c) return;
-  const stale = c.status === 'finalized' || c.reportText !== reportText;
-  if (boxes.length && !stale) c.findings = mergeTagBoxes(c.findings, plainTags(c.findingTags), boxes);
-  c.boxesState = failed ? 'failed' : 'done';
-  await c.save();
+  const fresh = await Case.findOne({ caseId });
+  if (!fresh) return;
+  const stale = fresh.status === 'finalized' || fresh.reportText !== reportText;
+  const patch = { boxesState: failed ? 'failed' : 'done' };
+  if (boxes.length && !stale) patch.findings = mergeTagBoxes(fresh.findings, plainTags(fresh.findingTags), boxes);
+  // Targeted update, so a Second Reader answer saved while boxes were being placed is kept.
+  await Case.updateOne({ caseId }, { $set: patch });
   if (boxes.length && !stale) {
     await addAuditLog(userId, 'CASE_UPDATED', `Azure AI placed ${boxes.length} film boxes for ${caseId}`);
   }
@@ -798,6 +812,7 @@ exports.updateCase = catchAsync(async (req, res, next) => {
     findings: (c.findings || []).map((row) => (row.toObject ? row.toObject() : { ...row })),
     measurements: (c.measurements || []).map((row) => (row.toObject ? row.toObject() : { ...row })),
   };
+  const wasUrgent = Boolean(c.urgent);
   const { diagnosis, reportText, findings, remarks, urgent, measurements, findingTags, comment, view } = req.body || {};
   const tagged = Array.isArray(findingTags);
   if (c.analysisState === 'running' && (diagnosis !== undefined || reportText !== undefined || Array.isArray(findings) || tagged)) {
@@ -853,6 +868,7 @@ exports.updateCase = catchAsync(async (req, res, next) => {
   }
 
   await c.save();
+  if (!wasUrgent && c.urgent) notifyQuiet(notes.onUrgent(c.caseId));
 
   if (oldStatus !== c.status) {
     await addAuditLog(req.user.userId, 'CASE_UPDATED', `Status ${oldStatus} -> ${c.status}`, c.caseId, oldStatus, c.status);
@@ -878,6 +894,7 @@ exports.finalizeCase = catchAsync(async (req, res, next) => {
   c.chartFindingsState = '';
   c.chartFindingsError = '';
   await c.save();
+  notifyQuiet(notes.onEndorsed(c.caseId));
   await addAuditLog(req.user.userId, 'CASE_FINALIZED', `Finalized case ${c.caseId || c._id}`, c.caseId || String(c._id), null, 'finalized');
 
   c.chartFindingsState = await queueChartFindings(c, { userId: req.user.userId });
@@ -1051,10 +1068,23 @@ exports.deleteCases = catchAsync(async (req, res, next) => {
 // ---------------------------------------------------------------------------
 
 exports.streamImage = catchAsync(async (req, res, next) => {
-  if (isPatient(req.user)) return next(ApiError.forbidden('Patients cannot open the X-ray image.'));
   let oid;
   try { oid = new mongoose.Types.ObjectId(req.params.id); }
   catch (_) { return next(ApiError.badRequest('Invalid image id.')); }
+
+  // A patient may open only the film on one of their own endorsed reports (the View X-ray modal).
+  if (isPatient(req.user)) {
+    const patientId = String(req.user.patientId || '').trim();
+    const own = patientId
+      ? await Case.findOne({
+        imageId: oid,
+        patientId,
+        status: 'finalized',
+        ...OWNED,
+      }).select('caseId').lean()
+      : null;
+    if (!own) return next(ApiError.forbidden('Patients can only open the X-ray on their own endorsed reports.'));
+  }
 
   const db = mongoose.connection.db;
   // Express writes to `images`; the old FastAPI middleware wrote to `fs`.
@@ -1179,10 +1209,10 @@ exports.reasonCase = catchAsync(async (req, res, next) => {
 });
 
 // Independent second opinion (utils/secondOpinion.js): the AI reads the film and the
-// patient's chart, never CURV's sentences, the report or the boxes. It runs only when the
-// radiologist asks, on a stored draft, and its answer is kept on Case.fusionResult as
-// reference text. It never edits the report and never finalises a case: only
-// finalizeCase does, and only a radiologist can call that.
+// patient's chart, never CURV's sentences, the report or the boxes. It starts on its own
+// when the case becomes Pending, and a radiologist can run it again from the review page.
+// The answer is kept on Case.fusionResult as reference text. It never edits the report
+// and never finalises a case: only finalizeCase does, and only a radiologist can call that.
 exports.secondOpinionCase = catchAsync(async (req, res, next) => {
   if (!azureFindings.isConfigured()) {
     return next(ApiError.badRequest(
@@ -1192,13 +1222,12 @@ exports.secondOpinionCase = catchAsync(async (req, res, next) => {
 
   const c = await findCaseByAnyId(req.params.id);
   if (!c) return next(ApiError.notFound(`Case ${req.params.id} not found`));
-  if (c.analysisState === 'running') {
-    return next(ApiError.badRequest('The report is still generating.'));
+  // It reads the film and the chart, not the report, so it can run while the case is still pending
+  // and CURV is still writing. Once the report is endorsed it is no longer offered.
+  if (publicStatus(c.status) === 'finalized') {
+    return next(ApiError.badRequest('The Second Reader is not available once the report is endorsed.'));
   }
   if (!c.imageId) return next(ApiError.badRequest('This case has no X-ray image.'));
-  if (!String(c.reportText || '').trim() && !plainTags(c.findingTags).length) {
-    return next(ApiError.badRequest('There is no saved draft yet. Save a draft first.'));
-  }
 
   let result;
   try {
@@ -1217,7 +1246,9 @@ exports.secondOpinionCase = catchAsync(async (req, res, next) => {
 
   // Saved with a targeted update, so a draft edit made while Azure was thinking is not overwritten.
   const fusionResult = { ...result, generatedAt: new Date().toISOString() };
-  await Case.updateOne({ caseId: c.caseId }, { $set: { fusionResult } });
+  await Case.updateOne({ caseId: c.caseId }, {
+    $set: { fusionResult, secondOpinionState: 'done', secondOpinionError: '' },
+  });
   c.fusionResult = fusionResult;
 
   await addAuditLog(
@@ -1251,10 +1282,14 @@ exports.agentCase = catchAsync(async (req, res, next) => {
   const c = await findCaseByAnyId(req.params.id);
   if (!c) return next(ApiError.notFound(`Case ${req.params.id} not found`));
   if (!c.caseId) return next(ApiError.badRequest('This record cannot be analysed by the agent.'));
-  if (c.analysisState === 'running') {
+  // The review panel calls this straight after the Second Reader, including while the case is still
+  // pending and CURV is still writing. Any other run still needs a saved draft.
+  const followsSecondReader = Boolean(c.fusionResult && String(c.fusionResult.diagnosis || '').trim());
+  const stillPending = publicStatus(c.status) === 'pending' || c.analysisState === 'running';
+  if (c.analysisState === 'running' && !followsSecondReader) {
     return next(ApiError.badRequest('The report is still generating.'));
   }
-  if (!String(c.reportText || '').trim() && !plainTags(c.findingTags).length) {
+  if (!(followsSecondReader && stillPending) && !String(c.reportText || '').trim() && !plainTags(c.findingTags).length) {
     return next(ApiError.badRequest('There is no saved draft yet. Save a draft first.'));
   }
 

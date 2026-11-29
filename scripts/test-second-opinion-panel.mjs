@@ -503,6 +503,15 @@ await test("after Save draft the button is on again and runs", async () => {
   assert.ok(callsTo("update").length === 1, "running it saved nothing more");
 });
 
+await test("while the server is reading the film, the panel says so and does not start a second run", async () => {
+  await open("radiologist", { secondOpinionState: "running", fusionResult: null });
+  assert.ok(panel());
+  assert.match(root.querySelector("#second-opinion-working").textContent, /Started when this case became Pending/);
+  assert.equal(run().disabled, true);
+  assert.equal(run().textContent.trim(), "Working…");
+  assert.equal(callsTo("second-opinion").length, 0);
+});
+
 await test("it does not run by itself: opening the page, saving a draft and endorsing never call it", async () => {
   await open("radiologist");
   await click(root.querySelector("#save-draft"), 60);
@@ -590,10 +599,11 @@ await test("a technician and a referring doctor get no panel", async () => {
   }
 });
 
-await test("on an endorsed report the opinion can still be read, but there is no Run button", async () => {
+await test("on an endorsed report the Second Reader is not shown, even when an opinion was saved", async () => {
   await open("radiologist", { status: "finalized", finalizedByName: "Dr Test", fusionResult: structuredClone(OPINION) });
-  assert.ok(panel());
+  assert.equal(panel(), null);
   assert.equal(run(), null);
+  assert.ok(!/Second Reader|Right lower lobe pneumonia/.test(root.textContent));
   assert.equal(callsTo("second-opinion").length, 0);
 });
 
@@ -602,9 +612,13 @@ await test("an endorsed report with no opinion shows no panel", async () => {
   assert.equal(panel(), null);
 });
 
-await test("while CURV is still writing the report there is no panel", async () => {
-  await open("radiologist", { analysisState: "running", status: "pending" });
-  assert.equal(panel(), null);
+await test("while the case is pending and CURV is still writing, the Second Reader is ready to run", async () => {
+  await open("radiologist", { analysisState: "running", status: "pending", reportText: "", findingTags: [] });
+  assert.ok(panel());
+  assert.ok(run());
+  assert.equal(run().disabled, false);
+  await click(run(), 80);
+  assert.equal(callsTo("second-opinion").length, 1);
 });
 
 console.log("\n=== layout ===");

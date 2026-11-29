@@ -63,16 +63,36 @@ const chatCalls = [];
 let replies = []; // what the model says next; when empty it gives GOOD
 const GOOD = () => ({
   english: {
-    found: 'The X-ray shows a cloudy area in the lower part of the right lung.',
-    meaning: 'This can happen when the lung is irritated or infected, for example by germs.',
-    next: 'Your doctor will go through this report with you and decide if you need more tests or treatment.',
-    help: 'See a doctor or go to the emergency department if you have trouble breathing, chest pain, a high fever, or feel much worse.',
+    findings: [
+      { text: 'There is a cloudy area in the lower part of the right lung.', status: 'follow_up' },
+      { text: 'The heart size looks normal.', status: 'normal' },
+    ],
+    plain_explanation: 'The cloudy area can happen when that part of the lung is irritated or infected.',
+    questions_for_doctor: [
+      'What does the cloudy area in my right lung mean for me?',
+      'Do I need any more tests or treatment?',
+    ],
+    when_to_seek_help: 'See a doctor or go to the emergency department if you have trouble breathing, chest pain, a high fever, or feel much worse.',
+    glossary: [
+      { term: 'consolidation', definition: 'A cloudy patch on the X-ray that can mean the lung tissue is filled with fluid or infection.' },
+      { term: 'pneumonia', definition: 'An infection of the lung.' },
+    ],
   },
   traditionalChinese: {
-    found: '胸部X光顯示右肺下部有一片模糊的陰影。',
-    meaning: '這可能是肺部受到刺激或受到細菌等感染所致。',
-    next: '醫生會與您一同檢視這份報告，並決定是否需要進一步檢查或治療。',
-    help: '如出現呼吸困難、胸痛、高燒，或感到病情明顯加重，請盡快求醫或前往急症室。',
+    findings: [
+      { text: '右肺下部有一片模糊的陰影。', status: 'follow_up' },
+      { text: '心臟大小正常。', status: 'normal' },
+    ],
+    plain_explanation: '這片陰影可能是該處肺部受到刺激或感染所致。',
+    questions_for_doctor: [
+      '右肺的陰影對我有甚麼意思？',
+      '我是否需要進一步檢查或治療？',
+    ],
+    when_to_seek_help: '如出現呼吸困難、胸痛、高燒，或感到病情明顯加重，請盡快求醫或前往急症室。',
+    glossary: [
+      { term: '實變', definition: 'X光上看到的模糊區域，可能表示肺組織內有液體或感染。' },
+      { term: '肺炎', definition: '肺部受到感染。' },
+    ],
   },
 });
 const withZh = (patch) => { const g = GOOD(); g.traditionalChinese = { ...g.traditionalChinese, ...patch }; return g; };
@@ -173,8 +193,16 @@ const settings = {
     throw new Error('the lay summary did not finish');
   };
   const rad = () => ({ token: tokens.radiologist });
-  const wordsOf = (o) => ['found', 'meaning', 'next', 'help'].map((k) => o[k]).join(' ').trim().split(/\s+/).length;
-  const charsOf = (o) => ['found', 'meaning', 'next', 'help'].map((k) => o[k]).join('').replace(/\s+/g, '').length;
+  const wordsOf = (o) => {
+    const findings = (o.findings || []).map((f) => f.text).join(' ');
+    const questions = (o.questions_for_doctor || []).join(' ');
+    return [findings, o.plain_explanation, questions, o.when_to_seek_help].join(' ').trim().split(/\s+/).filter(Boolean).length;
+  };
+  const charsOf = (o) => {
+    const findings = (o.findings || []).map((f) => f.text).join('');
+    const questions = (o.questions_for_doctor || []).join('');
+    return [findings, o.plain_explanation, questions, o.when_to_seek_help].join('').replace(/\s+/g, '').length;
+  };
 
   console.log('\n=== not before endorsement ===');
   await mkCase('CASE-LAY-DRAFT');
@@ -194,7 +222,7 @@ const settings = {
 
   console.log('\n=== after endorsement ===');
   let endorsed;
-  await test('endorsing writes the lay summary in the background: { english, traditionalChinese }, four parts and the disclaimer in each', async () => {
+  await test('endorsing writes the lay summary in the background: { english, traditionalChinese }, findings and the disclaimer in each', async () => {
     chatCalls.length = 0;
     const res = await api('POST', '/api/cases/CASE-LAY-DRAFT/finalize', { ...rad(), body: {} });
     assert.strictEqual(res.status, 200, JSON.stringify(res.body));
@@ -203,12 +231,17 @@ const settings = {
     assert.strictEqual(endorsed.laySummaryState, 'done');
     assert.deepStrictEqual(Object.keys(endorsed.laySummary).sort(), ['english', 'traditionalChinese']);
     for (const lang of ['english', 'traditionalChinese']) {
-      for (const part of ['found', 'meaning', 'next', 'help']) assert.ok(endorsed.laySummary[lang][part].length > 5, `${lang}.${part}`);
+      const block = endorsed.laySummary[lang];
+      assert.ok(Array.isArray(block.findings) && block.findings.length >= 1, `${lang}.findings`);
+      assert.ok(block.plain_explanation.length > 5, `${lang}.plain_explanation`);
+      assert.ok(Array.isArray(block.questions_for_doctor) && block.questions_for_doctor.length >= 2, `${lang}.questions`);
+      assert.ok(block.when_to_seek_help.length > 5, `${lang}.when_to_seek_help`);
+      assert.ok(Array.isArray(block.glossary), `${lang}.glossary`);
     }
     assert.strictEqual(endorsed.laySummary.english.disclaimer, 'This is an explanation aid, not a diagnosis. If you are worried, speak to your doctor.');
     assert.strictEqual(endorsed.laySummary.traditionalChinese.disclaimer, '本摘要僅供參考，並非診斷。如有擔心，請諮詢醫生。');
-    assert.ok(wordsOf(endorsed.laySummary.english) < 120, `${wordsOf(endorsed.laySummary.english)} English words`);
-    assert.ok(charsOf(endorsed.laySummary.traditionalChinese) < 250, `${charsOf(endorsed.laySummary.traditionalChinese)} Chinese characters`);
+    assert.ok(wordsOf(endorsed.laySummary.english) <= lay.MAX_ENGLISH_WORDS, `${wordsOf(endorsed.laySummary.english)} English words`);
+    assert.ok(charsOf(endorsed.laySummary.traditionalChinese) <= lay.MAX_CHINESE_CHARS, `${charsOf(endorsed.laySummary.traditionalChinese)} Chinese characters`);
     assert.strictEqual(chatCalls.length, 1);
     const audit = await AuditLog.find({ action: 'LAY_SUMMARY', affectedCaseId: 'CASE-LAY-DRAFT' }).lean();
     assert.strictEqual(audit.length, 1);
@@ -224,7 +257,7 @@ const settings = {
 
   await test('the prompt asks for plain words, formal written Chinese, no spoken Cantonese and no invented findings', async () => {
     const system = chatCalls[0].messages[0].content;
-    for (const piece of [/Never invent a finding/, /書面語/, /never simplified/, /唔係/, /不是, 了, 的, 這樣/, /Do not write the disclaimer/, /explain it in the same sentence/, /four parts/]) {
+    for (const piece of [/Never invent a finding/, /書面語/, /never simplified/, /唔係/, /不是, 了, 的, 這樣/, /Do not write the disclaimer/, /questions_for_doctor/, /glossary/, /follow_up/]) {
       assert.match(system, piece);
     }
   });
@@ -251,14 +284,14 @@ const settings = {
     const res = await api('POST', `/api/cases/${id}/lay-summary`, { ...rad(), body: {} });
     return { res, saved: await stored(id) };
   };
-  const long = withEn({ found: Array.from({ length: 130 }, (_, i) => `word${i}`).join(' ') });
+  const long = withEn({ plain_explanation: Array.from({ length: 200 }, (_, i) => `word${i}`).join(' ') });
 
   await test('too long: the model is told what was wrong and tries again; the second good answer is saved', async () => {
     const { res, saved } = await attempt('CASE-LAY-LONG', long, GOOD());
     assert.strictEqual(res.body.state, 'done');
     assert.strictEqual(chatCalls.length, 2);
     assert.match(chatCalls[1].messages[1].content, /broke these rules/);
-    assert.match(chatCalls[1].messages[1].content, /English is \d+ words; it must be under 120/);
+    assert.match(chatCalls[1].messages[1].content, /English is \d+ words; it must be under/);
     assert.strictEqual(saved.laySummaryState, 'done');
   });
 
@@ -271,35 +304,41 @@ const settings = {
     assert.strictEqual(res.body.case.laySummary, null);
   });
 
-  await test('Chinese over 249 characters, a missing part, and a Chinese answer with no Chinese are all refused', async () => {
-    const tooLongZh = withZh({ found: '胸'.repeat(260) });
+  await test('Chinese over the limit, a missing part, and a Chinese answer with no Chinese are all refused', async () => {
+    const tooLongZh = withZh({ plain_explanation: '胸'.repeat(450) });
     assert.match(lay.problemsWith(tooLongZh, REPORT).join(' '), /Chinese is \d+ characters/);
-    const g = GOOD(); delete g.english.next;
-    assert.match(lay.problemsWith(g, REPORT).join(' '), /english\.next is missing/);
+    const g = GOOD(); delete g.english.plain_explanation;
+    assert.match(lay.problemsWith(g, REPORT).join(' '), /english\.plain_explanation is missing/);
     assert.ok(lay.problemsWith(GOOD(), REPORT).length === 0);
-    assert.ok(lay.problemsWith(withZh({ found: 'x', meaning: 'y', next: 'z', help: 'w' }), REPORT).some((p) => /too short/.test(p)));
+    assert.ok(lay.problemsWith(withZh({
+      findings: [{ text: 'x', status: 'normal' }],
+      plain_explanation: 'y',
+      questions_for_doctor: ['a', 'b'],
+      when_to_seek_help: 'z',
+      glossary: [],
+    }), REPORT).some((p) => /too short/.test(p)));
   });
 
   await test('spoken Cantonese (口語) is refused, written Chinese (書面語) is accepted, and 關係 is not mistaken for 係', async () => {
     for (const bad of ['這不係問題', '佢嘅肺部有陰影', '醫生睇咗報告', '呢個結果唔係診斷', '咁樣可能需要檢查']) {
-      const problems = lay.problemsWith(withZh({ found: `${bad}，請與醫生討論這份報告的內容，並按醫生的建議跟進。` }), REPORT);
+      const problems = lay.problemsWith(withZh({ plain_explanation: `${bad}，請與醫生討論這份報告的內容，並按醫生的建議跟進。` }), REPORT);
       assert.ok(problems.some((p) => /spoken Cantonese/.test(p)), `${bad} should be refused`);
     }
-    const ok = withZh({ meaning: '這與肺部的關係密切，是了解病情的重要資料，並不是診斷。' });
+    const ok = withZh({ plain_explanation: '這與肺部的關係密切，是了解病情的重要資料，並不是診斷。' });
     assert.deepStrictEqual(lay.problemsWith(ok, REPORT), []);
-    const { saved } = await attempt('CASE-LAY-KOU', withZh({ found: '你的肺部有陰影，唔係好嚴重，嘅確需要跟進。' }), GOOD());
+    const { saved } = await attempt('CASE-LAY-KOU', withZh({ plain_explanation: '你的肺部有陰影，唔係好嚴重，嘅確需要跟進。' }), GOOD());
     assert.doesNotMatch(JSON.stringify(saved.laySummary), /唔|嘅|咗|咁/);
     assert.strictEqual(saved.laySummaryState, 'done', 'the second, written answer is the one saved');
   });
 
   await test('simplified characters are refused: the Chinese must be Traditional', () => {
-    const problems = lay.problemsWith(withZh({ found: '这张胸部X光显示右肺下部有一片阴影，请与医生讨论。' }), REPORT);
+    const problems = lay.problemsWith(withZh({ plain_explanation: '这张胸部X光显示右肺下部有一片阴影，请与医生讨论。' }), REPORT);
     assert.ok(problems.some((p) => /simplified/.test(p)));
   });
 
   await test('a number that is not in the report is refused (an invented measurement); one that is in it is fine', () => {
-    assert.ok(lay.problemsWith(withEn({ found: 'The shadow is 5 cm wide.' }), REPORT).some((p) => /number 5 is not in the report/.test(p)));
-    assert.deepStrictEqual(lay.problemsWith(withEn({ found: 'The shadow is 5 cm wide.' }), `${REPORT}\nA 5 cm opacity.`), []);
+    assert.ok(lay.problemsWith(withEn({ plain_explanation: 'The shadow is 5 cm wide.' }), REPORT).some((p) => /number 5 is not in the report/.test(p)));
+    assert.deepStrictEqual(lay.problemsWith(withEn({ plain_explanation: 'The shadow is 5 cm wide.' }), `${REPORT}\nA 5 cm opacity.`), []);
   });
 
   await test('the disclaimers are added by the code, so a model that writes its own is overwritten', async () => {
@@ -326,7 +365,7 @@ const settings = {
   await mkCase('CASE-P1-DRAFT', { status: 'pending_approve' });
   await mkCase('CASE-P2-FINAL', { patientId: 'PT-2', patientName: 'Other Person', firstName: 'Other', lastName: 'Person', status: 'finalized', finalizedAt: new Date() });
   const P = () => ({ token: tokens.patient });
-  const allowedKeys = ['caseId', 'patientId', 'patientName', 'firstName', 'middleName', 'lastName', 'age', 'sex', 'status', 'view', 'examinedAt', 'finalizedAt', 'finalizedByName', 'reportText', 'laySummary', 'laySummaryState'];
+  const allowedKeys = ['caseId', 'patientId', 'patientName', 'firstName', 'middleName', 'lastName', 'age', 'sex', 'status', 'view', 'examinedAt', 'finalizedAt', 'finalizedByName', 'reportText', 'laySummary', 'laySummaryState', 'imageId', 'imageUrl', 'filmHighlights'];
 
   await test('"patient" is the fifth role, a patient account needs a patient ID, and login returns it', async () => {
     assert.deepStrictEqual(backend('utils/roles').ROLES, ['technician', 'radiologist', 'doctor', 'admin', 'patient']);
@@ -362,7 +401,7 @@ const settings = {
     assert.deepStrictEqual(ids(other), ['CASE-P2-FINAL']);
   });
 
-  await test('a patient opens their own endorsed case: the report and the lay summary, and only those fields', async () => {
+  await test('a patient opens their own endorsed case: the report, lay summary and film highlights, and nothing else', async () => {
     const res = await api('GET', '/api/cases/CASE-P1-FINAL', P());
     assert.strictEqual(res.status, 200);
     const c = res.body.case;
@@ -371,10 +410,15 @@ const settings = {
     assert.doesNotMatch(c.reportText, /SECRET-THINKING-TEXT|Thinking/);
     assert.strictEqual(c.laySummary.english.found, 'a');
     assert.strictEqual(c.laySummary.traditionalChinese.found, 'b');
-    for (const secret of ['ZEBRA-DIAGNOSIS', 'AGENT-EVIDENCE-MARKER', 'HISTORY-MARKER', 'CURV-DRAFT-MARKER', 'SOURCE-REPORT-MARKER', 'tok-secret-CASE-P1-FINAL', IMAGE_ID]) {
+    assert.strictEqual(c.imageId, IMAGE_ID);
+    assert.strictEqual(c.imageUrl, `/api/images/${IMAGE_ID}`);
+    assert.ok(Array.isArray(c.filmHighlights));
+    assert.deepStrictEqual(c.filmHighlights[0].bbox, [1, 2, 3, 4]);
+    assert.ok(!('source' in (c.filmHighlights[0] || {})));
+    for (const secret of ['ZEBRA-DIAGNOSIS', 'AGENT-EVIDENCE-MARKER', 'HISTORY-MARKER', 'CURV-DRAFT-MARKER', 'SOURCE-REPORT-MARKER', 'tok-secret-CASE-P1-FINAL']) {
       assert.ok(!JSON.stringify(res.body).includes(secret), `${secret} reached the patient`);
     }
-    for (const field of ['fusionResult', 'agentResult', 'historyAnalysis', 'findings', 'findingTags', 'editLog', 'shareToken', 'imageId', 'imageUrl', 'remarks', 'history', 'sourceReport', 'diagnosis']) {
+    for (const field of ['fusionResult', 'agentResult', 'historyAnalysis', 'findings', 'findingTags', 'editLog', 'shareToken', 'remarks', 'history', 'sourceReport', 'diagnosis']) {
       assert.strictEqual(c[field], undefined, field);
     }
     const list = await api('GET', '/api/cases', P());
@@ -409,16 +453,20 @@ const settings = {
     assert.strictEqual(chatCalls.length, 0, 'no AI ran');
   });
 
-  await test('a patient cannot see other patients, the audit log, users, stats or the film', async () => {
+  await test('a patient cannot see other patients, the audit log, users, stats or another patient\'s film', async () => {
     const denied = [
       ['GET', '/api/patients'], ['GET', '/api/patients/PT-1'], ['GET', '/api/patients/PT-2'], ['PUT', '/api/patients/PT-1'], ['POST', '/api/patients'],
-      ['GET', '/api/audit-logs'], ['DELETE', '/api/audit-logs/x'], ['GET', '/api/users'], ['POST', '/api/users'], ['GET', '/api/stats'], ['GET', '/api/images/507f1f77bcf86cd799439011'],
+      ['GET', '/api/audit-logs'], ['DELETE', '/api/audit-logs/x'], ['GET', '/api/users'], ['POST', '/api/users'], ['GET', '/api/stats'],
+      ['GET', '/api/images/507f1f77bcf86cd799439099'],
     ];
     for (const [method, url] of denied) {
       const res = await api(method, url, { ...P(), body: method === 'GET' || method === 'DELETE' ? undefined : {} });
       assert.strictEqual(res.status, 403, `${method} ${url} -> ${res.status}`);
     }
     assert.strictEqual((await api('GET', '/api/patients')).status, 401);
+    // Own endorsed film is allowed for the View X-ray modal; without a GridFS file it is 404, not 403.
+    const ownFilm = await api('GET', `/api/images/${IMAGE_ID}`, P());
+    assert.ok([404, 200].includes(ownFilm.status), `own film -> ${ownFilm.status}`);
   });
 
   await test('caseStatus hides agentResult, fusionResult and the rest from a patient, even when handed a full document', async () => {

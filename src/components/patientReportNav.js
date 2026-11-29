@@ -40,16 +40,17 @@ function stamp(c) {
 
 /** The list the patient chooses from: one button per report, the date as its name, the exam type under it. */
 export function reportChoiceList({ cases, onSelect }) {
-  return el("div", { id: "report-choice-list", class: "grid gap-2 sm:grid-cols-2 lg:grid-cols-3" },
+  return el("div", { id: "report-choice-list", class: "grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3" },
     ...cases.map((c) => el("button", {
       type: "button",
       title: stamp(c),
       dataset: { caseId: c.caseId },
-      class: "card !p-4 text-left transition-colors hover:border-ha-blue hover:bg-blue-50 focus:outline-none focus:ring-2 focus:ring-ha-blue",
+      class: "group flex w-full cursor-pointer flex-col rounded-lg border border-gray-300 bg-white p-5 text-left shadow-sm transition-all duration-150 hover:-translate-y-0.5 hover:border-ha-blue/60 hover:bg-blue-50/30 hover:shadow-md focus:outline-none focus:ring-2 focus:ring-ha-blue/40",
       onClick: () => onSelect(c.caseId),
     },
-      el("span", { class: "block text-lg font-bold text-slate-900" }, reportDate(c) || "Date not recorded"),
-      el("span", { class: "mt-0.5 block text-xs text-gray-500" }, examLabel(c))
+      el("span", { class: "block text-lg font-bold tracking-tight tabular-nums text-slate-900 transition-colors group-hover:text-ha-blue" }, reportDate(c) || "Date not recorded"),
+      el("span", { class: "mt-1 block text-xs font-medium tracking-wide text-gray-500" }, examLabel(c)),
+      el("span", { class: "mt-3 block text-right text-xs font-semibold text-ha-blue transition-transform group-hover:translate-x-0.5" }, "Open →")
     ))
   );
 }

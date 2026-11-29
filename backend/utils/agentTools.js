@@ -29,6 +29,7 @@ const azureFindings = require('./azureFindings');
 const embeddings = require('./embeddings');
 const mimic = require('./mimic');
 const evidence = require('./agentEvidence');
+const { sendPlainEmail, emailConfigured, _setEmailClientFactory } = require('./notifyEmail');
 
 const TOP_CASES = 3;
 const POOL = 10; // the closest cases by similarity, from which the 3 most relevant are picked
@@ -36,7 +37,6 @@ const MAX_PASSAGES = 2;
 const MAX_REPORT_CHARS = 1500;
 const FETCH_TIMEOUT_MS = 20_000;
 const WEB_TIMEOUT_MS = 60_000;
-const EMAIL_TIMEOUT_MS = 45_000;
 const WEB_DOMAINS = ['nice.org.uk', 'radiopaedia.org'];
 
 const squash = (value, max) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
@@ -410,21 +410,7 @@ async function searchGuideline({ query, context } = {}) {
 // Azure Communication Services, resource radassist-acs. The connection string is
 // ACS_CONNECTION_STRING in backend/.env; it is never defaulted or guessed.
 
-const DEFAULT_SENDER = 'DoNotReply@bea841cf-6a1c-4660-8978-566871702bb6.azurecomm.net';
 const READY_KEY = 'notifyReadyAt';
-
-const senderAddress = () => String(process.env.ACS_SENDER_ADDRESS || '').trim() || DEFAULT_SENDER;
-const emailConfigured = () => Boolean(String(process.env.ACS_CONNECTION_STRING || '').trim());
-
-// Replaced by the tests, so no real email is sent from them.
-let emailClientFactory = (connectionString) => {
-  const { EmailClient } = require('@azure/communication-email');
-  return new EmailClient(connectionString);
-};
-
-function _setEmailClientFactory(factory) {
-  emailClientFactory = factory;
-}
 
 /**
  * Record, once, when the email service became ready. Called when the server starts.
@@ -497,25 +483,14 @@ async function notify({ caseDoc } = {}) {
   const text = `The report for case ${caseDoc.caseId} was endorsed${caseDoc.finalizedByName ? ` by ${caseDoc.finalizedByName}` : ''}. `
     + 'Please open RadAssist to read it.\n\nThis message has no patient details.';
 
-  const client = emailClientFactory(process.env.ACS_CONNECTION_STRING.trim());
-  const poller = await client.beginSend({
-    senderAddress: senderAddress(),
-    content: { subject, plainText: text },
-    recipients: { to: [{ address: to }] },
-  });
-  const result = await Promise.race([
-    poller.pollUntilDone(),
-    new Promise((_, reject) => setTimeout(() => reject(new Error('Azure Communication Services did not finish in time.')), EMAIL_TIMEOUT_MS).unref()),
-  ]);
-  const status = String(result?.status || '');
-  if (status && status !== 'Succeeded') throw new Error(`Azure Communication Services email ${status}${result?.error?.message ? `: ${result.error.message}` : ''}`);
+  const sent = await sendPlainEmail({ to, subject, text });
   return {
     sent: true,
     to,
     subject,
     text,
-    messageId: String(result?.id || ''),
-    status: status || 'Succeeded',
+    messageId: sent.messageId,
+    status: sent.status,
     endorsedAt: new Date(caseDoc.finalizedAt).toISOString(),
   };
 }

@@ -39,6 +39,24 @@ URL.createObjectURL = () => "blob:test";
 URL.revokeObjectURL = () => {};
 window.confirm = () => true;
 globalThis.confirm = () => true;
+window.speechSynthesis = {
+  speaking: false,
+  spoken: [],
+  cancel() { this.speaking = false; },
+  speak(utter) { this.speaking = true; this.spoken.push(utter); utter.onend?.(); },
+  getVoices() {
+    return [
+      { lang: "en_GB", name: "Eddy", voiceURI: "com.apple.eloquence.en-GB.Eddy" },
+      { lang: "en_IN", name: "Aman" },
+      { lang: "en_GB", name: "Daniel", voiceURI: "com.apple.voice.compact.en-GB.Daniel" },
+      { lang: "en-GB", name: "Google UK English Female" },
+      { lang: "zh_CN", name: "Eddy", voiceURI: "com.apple.eloquence.zh-CN.Eddy" },
+      { lang: "zh_HK", name: "Sinji" },
+      { lang: "zh_CN", name: "Tingting" },
+    ];
+  },
+};
+window.SpeechSynthesisUtterance = function SpeechSynthesisUtterance(text) { this.text = text; };
 if (!window.location?.href) {
   Object.defineProperty(window, "location", { configurable: true, value: new URL("http://localhost:5173/") });
 }
@@ -102,6 +120,7 @@ api.listCases = async () => {
   if (listError) throw listError;
   return { cases: structuredClone(listed) };
 };
+api.fetchImage = async () => new Blob([new Uint8Array([137, 80, 78, 71])], { type: "image/png" });
 // main.js draws the page again on every state change; do the same here.
 let pageTarget = null;
 subscribe(() => { if (pageTarget && state.page === "my-reports") renderMyReportsPage({ target: pageTarget }); });
@@ -134,7 +153,7 @@ await test("two columns on one screen: the plain-language summary on the left, t
   assert.match(text(report), /endorsed by Dr Rad/);
 });
 
-await test("English shows by default with the four parts, and the disclaimer under it", () => {
+await test("English shows by default with the four parts, and the disclaimer under it", async () => {
   const parts = [...root.querySelectorAll("#lay-summary [data-lay-part]")].map((p) => p.dataset.layPart);
   assert.deepEqual(parts, ["found", "meaning", "next", "help"]);
   assert.match(text(root.querySelector("#lay-summary-body")), /The X-ray shows a cloudy area/);
@@ -142,25 +161,45 @@ await test("English shows by default with the four parts, and the disclaimer und
   const headings = [...root.querySelectorAll("#lay-summary h3")].map(text);
   assert.deepEqual(headings, ["What we found", "What it means in plain words", "What happens next", "When to seek help sooner"]);
   assert.equal(root.querySelector("#lay-lang-en").getAttribute("aria-pressed"), "true");
+  assert.equal(root.querySelector("#lay-speak-putonghua"), null);
+  window.speechSynthesis.spoken = [];
+  await click(root.querySelector("#lay-summary-speak"));
+  const spoken = window.speechSynthesis.spoken.at(-1);
+  assert.equal(spoken.lang, "en-GB");
+  assert.equal(spoken.voice.name, "Google UK English Female");
+  assert.match(spoken.text, /lung\./);
+  assert.doesNotMatch(spoken.text, /[。，、；：？！]/);
 });
 
 await test("the 繁體中文 toggle switches to the Chinese version, with its own disclaimer, and back", async () => {
   assert.equal(text(root.querySelector("#lay-lang-zh")), "繁體中文");
   await click(root.querySelector("#lay-lang-zh"));
+  assert.equal(text(root.querySelector("#lay-summary h2")), "白話報告摘要");
   assert.match(text(root.querySelector("#lay-summary-body")), /胸部X光顯示右肺下部有一片模糊的陰影/);
   assert.equal(root.querySelector("#lay-summary-body").getAttribute("lang"), "zh-Hant");
   assert.equal(text(root.querySelector("#lay-summary-disclaimer")), LAY.traditionalChinese.disclaimer);
   assert.deepEqual([...root.querySelectorAll("#lay-summary h3")].map(text), ["檢查發現", "這代表甚麼", "接下來會怎樣", "何時應及早求醫"]);
   assert.ok(!/cloudy area/.test(text(root.querySelector("#lay-summary-body"))), "only one language at a time");
   assert.ok(text(root.querySelector("#endorsed-report")).includes("Right lower zone"), "the report stays");
+  assert.equal(root.querySelector("#lay-lang-zh-cn"), null);
+  assert.equal(text(root.querySelector("#lay-speak-putonghua")), "普通話");
+  window.speechSynthesis.spoken = [];
+  await click(root.querySelector("#lay-speak-putonghua"));
+  const mandarin = window.speechSynthesis.spoken[0];
+  assert.equal(mandarin.lang, "zh-CN");
+  assert.equal(mandarin.voice.name, "Tingting");
+  assert.match(mandarin.text, /陰影。$/);
+  assert.match(mandarin.text, /胸部X光顯示右肺下部有一片模糊的陰影/);
   await click(root.querySelector("#lay-lang-en"));
+  assert.equal(text(root.querySelector("#lay-summary h2")), "In plain language");
   assert.match(text(root.querySelector("#lay-summary-body")), /cloudy area/);
+  assert.equal(root.querySelector("#lay-speak-putonghua"), null);
 });
 
-await test("a patient can only read: no edit, endorse or AI control, no field, and only the language buttons", () => {
+await test("a patient can only read: no edit, endorse or AI control, no field, and only the language / speak / PDF buttons", () => {
   assert.equal(root.querySelectorAll("textarea, input, select, [contenteditable]").length, 0);
-  // Besides the language buttons there is only navigation (Back) and the PDF download.
-  assert.deepEqual([...root.querySelectorAll("button")].map(text).sort(), ["Back to all reports", "Download PDF", "English", "繁體中文"]);
+  // Besides the language buttons there is navigation (Back), Read aloud, and the PDF download.
+  assert.deepEqual([...root.querySelectorAll("button")].map(text).sort(), ["Back to all reports", "Download PDF", "English", "Read aloud", "繁體中文"]);
   assert.ok(!/second reader|agent|curv|audit|endorse report|run again/i.test(text(root)));
 });
 
@@ -195,6 +234,56 @@ await test("report text is shown as text, never as markup", async () => {
   assert.ok(text(root).includes("<img src=x onerror=alert(1)>") && text(root).includes("<b>bold</b>"));
 });
 
+await test("a modern lay summary shows findings badges, questions and glossary; an older summary still works", async () => {
+  const modern = {
+    english: {
+      findings: [
+        { text: "Cloudy area in the right lower lung.", status: "follow_up" },
+        { text: "Heart size is normal.", status: "normal" },
+      ],
+      plain_explanation: "The cloudy area can mean that part of the lung is irritated.",
+      questions_for_doctor: ["What does this mean for me?", "Do I need treatment?"],
+      when_to_seek_help: "Seek help if breathing is hard.",
+      glossary: [{ term: "consolidation", definition: "A cloudy patch on the X-ray." }],
+      disclaimer: LAY.english.disclaimer,
+    },
+    traditionalChinese: {
+      findings: [
+        { text: "右肺下部有模糊陰影。", status: "follow_up" },
+        { text: "心臟大小正常。", status: "normal" },
+      ],
+      plain_explanation: "這可能表示該處肺部受到刺激。",
+      questions_for_doctor: ["這對我有甚麼意思？", "我需要治療嗎？"],
+      when_to_seek_help: "如呼吸困難請求醫。",
+      glossary: [{ term: "實變", definition: "X光上的模糊區域。" }],
+      disclaimer: LAY.traditionalChinese.disclaimer,
+    },
+  };
+  await openPatient([finalCase({
+    reportText: "FINDINGS\nRight lower zone consolidation.\n",
+    laySummary: modern,
+    imageId: "img-patient-1",
+    filmHighlights: [{ bbox: [10, 20, 15, 15], label: "Right lower zone consolidation." }],
+  })]);
+  assert.match(text(root.querySelector('[data-lay-part="findings"]')), /Needs follow-up/);
+  assert.match(text(root.querySelector('[data-lay-part="findings"]')), /Normal/);
+  assert.match(text(root.querySelector('[data-lay-part="questions_for_doctor"]')), /What does this mean for me/);
+  assert.match(text(root.querySelector('[data-lay-part="glossary"]')), /consolidation/);
+  assert.ok(root.querySelector(".glossary-term"), "glossary terms are highlighted in the report");
+  assert.equal(text(root.querySelector("#view-xray")), "View X-ray");
+  await click(root.querySelector("#view-xray"), 40);
+  assert.ok(root.querySelector("#xray-modal"));
+  const highlight = root.querySelector("#xray-highlight-toggle");
+  assert.ok(highlight);
+  assert.ok(!highlight.checked && highlight.getAttribute("checked") == null, "highlight starts off");
+  assert.equal(root.querySelector("#xray-highlight-layer"), null);
+  assert.match(text(root.querySelector("#xray-modal-note")), /reference only/);
+  await click(root.querySelector("#lay-lang-zh"));
+  assert.equal(text(root.querySelector("#view-xray")), "查看X光片");
+  assert.equal(text(root.querySelector("#lay-summary h2")), "白話報告摘要");
+  assert.match(text(root.querySelector('[data-lay-part="findings"]')), /需跟進/);
+});
+
 console.log("\n=== the patient's shell and role helpers ===");
 await test("a patient's menu has two modules, My appointments and My reports, and the role helpers treat patient as read-only", () => {
   state.user = { role: "patient", userId: "p1", name: "Mei Chen" };
@@ -207,7 +296,8 @@ await test("a patient's menu has two modules, My appointments and My reports, an
   for (const fn of ["canEditReport", "canRunAi", "canExport", "canUpload", "canEditPatient", "canSeeAudit", "canRequestExam", "isAdmin"]) {
     assert.equal(roles[fn](state.user), false, `${fn} must be false for a patient`);
   }
-  assert.match(text(shell.root.querySelector("header")), /Dept: PT/);
+  assert.match(text(shell.root.querySelector("header")), /RadAssist · Patient Portal/);
+  assert.doesNotMatch(text(shell.root.querySelector("header")), /INPATIENT|Dept: PT|Workstation/);
 });
 
 // ---------------------------------------------------------------- the clinician's preview
@@ -289,12 +379,13 @@ await test("a radiologist can write a missing summary from the preview; a doctor
 });
 
 console.log("\n=== getting to the pages ===");
-await test("every page except My appointments and My reports sends a patient back to My reports; other roles are not redirected", () => {
+await test("every page except My appointments, My reports and Notifications sends a patient back to My reports; other roles are not redirected", () => {
   for (const page of ["dashboard", "cases", "case", "review", "patients", "patient", "audit", "users", "labs", "requests", "new", "share"]) {
     assert.equal(roles.allowedPage({ role: "patient" }, page), "my-reports", page);
   }
   assert.equal(roles.allowedPage({ role: "patient" }, "my-reports"), "my-reports");
   assert.equal(roles.allowedPage({ role: "patient" }, "my-appointments"), "my-appointments");
+  assert.equal(roles.allowedPage({ role: "patient" }, "notifications"), "notifications");
   for (const role of ["radiologist", "doctor", "admin", "technician"]) assert.equal(roles.allowedPage({ role }, "review"), "review");
   assert.equal(roles.allowedPage({ role: "patient" }, "my-reports"), "my-reports");
 });

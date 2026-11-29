@@ -155,6 +155,10 @@ const caseSchema = new mongoose.Schema(
     // Stored as JSON objects, null until produced.
     historyAnalysis: { type: mongoose.Schema.Types.Mixed, default: null },
     fusionResult: { type: mongoose.Schema.Types.Mixed, default: null },
+    // Set when the draft becomes Pending and the Second Reader starts on its own.
+    secondOpinionState: { type: String, enum: ['', 'running', 'done', 'failed', 'unavailable'], default: '' },
+    secondOpinionError: { type: String, default: '' },
+    secondOpinionAt: { type: Date, default: null },
     // The reasoning agent (POST /api/cases/:id/agent): `tools` holds the one saved call of each of
     // search_similar_cases, search_guideline and notify ({at, input, output, error}), so none runs twice;
     // `summary`, `suggestions` and `notes` are for the radiologist to review. It never changes the report.

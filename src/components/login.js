@@ -5,6 +5,7 @@ import { el } from "../dom.js";
 import { state, setPage, toast } from "../state.js";
 import { api, setSession } from "../api.js";
 import { svgIcon } from "./icons.js";
+import { defaultPage } from "../lib/roles.js";
 
 const DEMO_USERS = [
   { role: "technician", username: "tech", password: "tech123", label: "Technician · Jamie Lee" },
@@ -32,8 +33,8 @@ export function renderLoginPage() {
       const data = await api.login(username, passVal);
       setSession({ token: data.token, user: data.user });
       toast(`Welcome back, ${data.user.name}`);
-      // setPage triggers setState → subscribe(render) → dashboard mounts
-      setPage("dashboard", { user: data.user, token: data.token });
+      // setPage triggers setState → subscribe(render) → role's default page mounts
+      setPage(defaultPage(data.user), { user: data.user, token: data.token });
     } catch (err) {
       error = err.message || "Login failed";
       render();
@@ -172,7 +173,7 @@ export function renderRegisterPage() {
       });
       setSession({ token: data.token, user: data.user });
       state.user = data.user; state.token = data.token;
-      state.page = "dashboard";
+      state.page = defaultPage(data.user);
       toast(`Account created — welcome, ${data.user.name}!`);
       window.dispatchEvent(new CustomEvent("state-render"));
     } catch (err) {

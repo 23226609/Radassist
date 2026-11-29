@@ -14,6 +14,7 @@ import { renderNewPatientPage } from "./components/newPatient.js";
 import { renderCasesPage, renderCasePage, renderRequestedPage } from "./components/cases.js";
 import { renderMyReportsPage } from "./components/myReports.js";
 import { renderMyAppointmentsPage } from "./components/myAppointments.js";
+import { renderNotificationsPage } from "./components/notifications.js";
 import { renderUsersPage } from "./components/users.js";
 import { renderBedsPage, renderMonitorPage, renderLabsPage, renderNotesPage } from "./components/clinical.js";
 import { renderSharePage } from "./components/shareView.js";
@@ -21,7 +22,7 @@ import { isReportPopup, renderReportViewPage } from "./components/reportView.js"
 import { el, mount } from "./dom.js";
 import { stopAnalysisWatch } from "./lib/analysisJob.js";
 import { isChartWindow, renderChartWindow } from "./lib/chartWindow.js";
-import { canUpload, canEditPatient, canSeeAudit, isAdmin, allowedPage, isTechnician, roleOf } from "./lib/roles.js";
+import { canUpload, canEditPatient, canSeeAudit, isAdmin, allowedPage, defaultPage, isTechnician, roleOf } from "./lib/roles.js";
 import "./index.css";
 
 const app = document.getElementById("app");
@@ -32,10 +33,11 @@ async function logout() {
   setState({ user: null, token: null, page: "login", cases: [], selectedCaseId: null, selectedPatientId: null });
 }
 
-function routeFromHash() {
+function routeFromHash(user) {
+  const rawHash = String(window.location?.hash || "").replace(/^#\/?/, "").split("?")[0];
   const route = parseHash();
-  if (!route.page || route.page === "login" || route.page === "register") {
-    return { page: "dashboard", selectedCaseId: null, selectedPatientId: null };
+  if (!rawHash || !route.page || route.page === "login" || route.page === "register") {
+    return { page: defaultPage(user), selectedCaseId: null, selectedPatientId: null };
   }
   return {
     page: route.page,
@@ -64,7 +66,7 @@ async function bootstrap() {
     return;
   }
   if (session?.token) {
-    const route = routeFromHash();
+    const route = routeFromHash(session.user);
     setState({
       token: session.token,
       user: session.user,
@@ -123,25 +125,25 @@ function render() {
     return;
   }
 
-  // A patient account has one page: their own reports. Every other page sends them back to it.
+  // A patient account can open appointments, reports, and their own notifications. Every other page sends them back to My reports.
   if (allowedPage(state.user, state.page) !== state.page) {
     setPage("my-reports");
     return;
   }
   if (!canSeeAudit(state.user) && state.page === "audit") {
-    setPage("dashboard");
+    setPage(defaultPage(state.user));
     return;
   }
   if (!isAdmin(state.user) && state.page === "users") {
-    setPage("dashboard");
+    setPage(defaultPage(state.user));
     return;
   }
   if (state.page === "meds") {
-    setPage(isTechnician(state.user) ? "requests" : "dashboard");
+    setPage(defaultPage(state.user));
     return;
   }
   if (roleOf(state.user) === "radiologist" && state.page === "labs") {
-    setPage("dashboard");
+    setPage(defaultPage(state.user));
     return;
   }
   if (isTechnician(state.user) && ["dashboard", "cases", "case", "review", "labs"].includes(state.page)) {
@@ -149,7 +151,7 @@ function render() {
     return;
   }
   if (!canUpload(state.user) && state.page === "new") {
-    setPage(isTechnician(state.user) ? "requests" : "dashboard");
+    setPage(defaultPage(state.user));
     return;
   }
   if (!canEditPatient(state.user) && state.page === "new-patient") {
@@ -181,6 +183,7 @@ function render() {
     case "requests":  pageNode = "requests";  break;
     case "my-reports": pageNode = "my-reports"; break;
     case "my-appointments": pageNode = "my-appointments"; break;
+    case "notifications": pageNode = "notifications"; break;
     default:          pageNode = "dashboard";
   }
 
@@ -226,6 +229,8 @@ function render() {
     renderMyReportsPage({ target });
   } else if (pageNode === "my-appointments") {
     renderMyAppointmentsPage({ target });
+  } else if (pageNode === "notifications") {
+    renderNotificationsPage({ target });
   }
 }
 

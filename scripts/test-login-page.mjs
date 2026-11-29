@@ -74,20 +74,29 @@ await test("clicking a demo account signs in with that account's username and a 
   assert.equal(logins.length, 1);
   assert.equal(logins[0].username, "tech");
   assert.ok(String(logins[0].password).length >= 6, "the demo button sends a password");
-  assert.equal(state.page, "dashboard");
+  assert.equal(state.page, "requests");
   assert.equal(state.user.name, "User tech");
   assert.equal(JSON.parse(store["radassist.auth"]).token, "tok", "the session is kept as before");
 });
 
-await test("each of the demo accounts signs in under its own username", async () => {
-  for (const [role, username] of [["radiologist", "priya"], ["doctor", "doctor"], ["admin", "admin"], ["patient", "patient"]]) {
+await test("each of the demo accounts signs in under its own username and lands on its role's default page", async () => {
+  const expected = [
+    ["radiologist", "priya", "dashboard"],
+    ["doctor", "doctor", "patients"],
+    ["admin", "admin", "dashboard"],
+    ["patient", "patient", "my-reports"],
+  ];
+  for (const [role, username, page] of expected) {
     logins.length = 0;
+    loginResult = (u) => ({ token: "tok", user: { userId: "u1", name: `User ${u}`, role } });
     state.page = "login";
     renderLoginPage();
     await click(quick().find((b) => new RegExp(role, "i").test(b.textContent)));
     assert.equal(logins[0]?.username, username);
     assert.ok(String(logins[0]?.password || "").length >= 6);
+    assert.equal(state.page, page, `${role} should land on ${page}`);
   }
+  loginResult = (username) => ({ token: "tok", user: { userId: "u1", name: `User ${username}`, role: "technician" } });
 });
 
 await test("typing a username and password and pressing Sign in works", async () => {
