@@ -151,6 +151,7 @@ test("cases list shows the study", () => {
     assert.equal(listRoot.querySelector("#filter-doctor")?.value, "");
   });
 
+  state.query = {};
   state.user = { role: "technician", userId: "u-nurse", name: "Tech" };
   await renderCasesPage({ target: listRoot });
   test("technicians do not see My cases on the archive", () => {
@@ -202,6 +203,7 @@ test("saving case remarks writes them into the report when not finalized", () =>
   api.listCases = async () => ({
     cases: [structuredClone(stored), { ...structuredClone(stored), caseId: "CASE-2" }],
   });
+  state.query = {};
   state.user = { role: "admin", userId: "a1", name: "System Admin" };
   await renderCasesPage({ target: listRoot });
   await renderCasePage({ target: root });

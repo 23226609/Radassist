@@ -611,6 +611,34 @@ It is not a PACS, not a CE/FDA device, and not a substitute for a radiologist. A
 
 ---
 
+## Recent additions (Patient Portal, Decision Support & Notifications)
+
+### Role-based landing pages
+Signing in routes each role straight to the screen where its workflow starts (`src/lib/roles.js` `defaultPage`):
+- **Doctor** → **Patient Master** (`patients`)
+- **Technician** → **Requested case** (`requests`)
+- **Radiologist / Admin** → **X-ray Worklist** (`dashboard`)
+- **Patient** → **My reports** (`my-reports`)
+
+### Patient Portal (`my-appointments`, `my-reports`, `notifications`)
+Patient accounts are strictly read-only (`denyPatient` / `patientReadsOwnOnly` in `backend/middleware/auth.js`):
+- **Global language switcher**: The top header includes a **切換繁體中文 / Switch to English** toggle (`#patient-lang-toggle`) synced across **My appointments**, **My reports**, **Report detail**, and the sidebar.
+- **Accessible plain-language summary**: Endorsed reports generate an English and Traditional Chinese summary (`backend/utils/laySummary.js`) with an `A` / `A+` text-size toggle, status pill (**Needs follow-up** / **Normal**), optional findings/questions/glossary cards, and a warm amber safety callout.
+- **Sentence-queued read-aloud (TTS)**: Supports **Cantonese**, **Putonghua** (`zh-CN`, prioritizing Chrome's Google Putonghua voice), and **UK English**, speaking one sentence per utterance with natural pauses. (Note: browser Web Speech voices vary between Chrome and Safari; Chrome is recommended for demos, and Azure AI Speech is noted as future work.)
+- **Structured official report & X-ray viewer**: Parses standard radiology headings (`EXAMINATION`, `COMPARISON`, `INDICATION`, `FINDINGS`, `IMPRESSION`) into clean clinical sections with glossary tooltips, plus a **Download PDF** export and an optional **View X-ray** reference modal.
+
+### Extended clinical decision support & Notification Centre
+- **History Reasoning (`POST /api/cases/:id/reason`)**: Reads the patient chart and up to 3 prior endorsed reports (`backend/utils/historyReasoning.js`).
+- **Second Reader (`POST /api/cases/:id/second-opinion`)**: Independent film + chart + vitals + sepsis screen opinion (`backend/utils/secondOpinion.js`), never shown CURV's draft.
+- **Reasoning Agent (`POST /api/cases/:id/agent`)**: Combines Azure embedding retrieval over imported MIMIC-CXR cases (`search_similar_cases`), StatPearls/NICE/Radiopaedia guideline checklists (`search_guideline`), and optional Azure Communication Services email notification (`notify`).
+- **Notification Centre (`/api/notifications`)**: Unread bell badge in the header plus a minute-level role digest scheduler (`backend/utils/notificationCentre.js`).
+
+### Additional MIMIC helper scripts
+- `node backend/scripts/group-mimic-history.js [--apply --prune]` — reassigns imported finalized MIMIC cases so demo and kept `PT-MIMIC-*` patients each have 2–3 staggered past reports for longitudinal history testing, and prunes emptied `PT-MIMIC-*` shells.
+- `node backend/scripts/download-test-dcm.js --count 30` — downloads fresh unseen MIMIC-CXR `.dcm` files from PhysioNet using `~/.netrc` into a git-ignored folder (`data/test-dcm-30/`).
+
+---
+
 ## Security
 
 - Never commit `.env`, `node_modules`, `uploads`, or `dist`.
@@ -625,11 +653,11 @@ It is not a PACS, not a CE/FDA device, and not a substitute for a radiologist. A
 ## Repo layout
 
 ```
-src/                  UI (Vite) — CMS shell + X-ray + clinical modules
-backend/              Express API, models, seed, Azure/CURV helpers
+src/                  UI (Vite) — CMS shell + X-ray + clinical modules + Patient Portal
+backend/              Express API, models, seed, Azure/CURV/Agent/LaySummary helpers
 middleware.py         FastAPI wrapper around mlx_vlm (started by start_server.sh)
 shared/               ES modules used by both the browser and the API (report text and sentence-tag rules)
-scripts/              Tests (frontend, API helpers, MIMIC import) + e2e
+scripts/              Tests (frontend, API helpers, MIMIC import, BioLaySum) + e2e
 data/                 (git-ignored) MIMIC downloads; never committed
 docs/                 FYP plan, initial analysis, Azure findings setup
 ```

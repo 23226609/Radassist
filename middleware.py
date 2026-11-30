@@ -22,12 +22,12 @@ import requests
 # Configuration
 # ---------------------------------------------------------------------------
 
-# Local mlx_vlm server (see start_server.sh)
-MLX_VLM_SERVER = "http://localhost:8080/chat/completions"
-MODEL_PATH = "/Users/PHY/CURV-mlx"
+# Local mlx_vlm server (see start_server.sh). Override with env vars on another machine.
+MLX_VLM_SERVER = os.environ.get("MLX_VLM_SERVER", "http://localhost:8080/chat/completions")
+MODEL_PATH = os.path.expanduser(os.environ.get("MODEL_PATH", "~/CURV-mlx"))
 
 # Temporary scratch dir for the file we hand to the AI server
-UPLOAD_DIR = os.path.expanduser("~/curv_uploads")
+UPLOAD_DIR = os.path.expanduser(os.environ.get("UPLOAD_DIR", "~/curv_uploads"))
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
 # Same budget as ~/CURV-mlx/preprocessor_config.json.
@@ -39,10 +39,10 @@ CURV_FACTOR = 28  # patch_size 14 * merge_size 2
 # CURV-main/training/prompts/prompt_cxr.txt plus the user line in cxr_prompts.py.
 # The film goes on the same user turn as an image, not as a file path in text.
 # Age, sex, and history are not sent.
-CURV_PROMPT_FILE = os.environ.get(
+CURV_PROMPT_FILE = os.path.expanduser(os.environ.get(
     "CURV_PROMPT_FILE",
-    "/Users/PHY/Downloads/CURV-main/training/prompts/prompt_cxr.txt",
-)
+    "~/Downloads/CURV-main/training/prompts/prompt_cxr.txt",
+))
 CURV_USER_TEXT = (
     "Please analyze this chest X-ray image and generate a detailed radiology report "
     "following the specified format."
@@ -54,11 +54,17 @@ CURV_USER_TEXT = (
 
 app = FastAPI()
 
-# Permit the Vite dev server (any port) to call us during development.
+# The Express API and the Vite dev server. Not open to every origin.
+_DEFAULT_ORIGINS = "http://localhost:5002,http://127.0.0.1:5002,http://localhost:5173,http://127.0.0.1:5173"
+ALLOWED_ORIGINS = [
+    origin.strip()
+    for origin in os.environ.get("ALLOWED_ORIGINS", _DEFAULT_ORIGINS).split(",")
+    if origin.strip()
+]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
+    allow_origins=ALLOWED_ORIGINS,
+    allow_methods=["GET", "POST"],
     allow_headers=["*"],
 )
 

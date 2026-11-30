@@ -260,7 +260,7 @@ export async function renderCasesPage({ target }) {
   let q = fromUrl.q || "";
   let status = fromUrl.status || "all";
   let urgentOnly = fromUrl.urgent === "1";
-  let mineOnly = fromUrl.mine === "1";
+  let mineOnly = fromUrl.mine === "1" && canEditReport(state.user);
   let doctorFilter = fromUrl.doctor || "";
   let allCases = [];
   let cases = [];

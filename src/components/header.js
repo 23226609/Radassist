@@ -7,6 +7,7 @@ import { api } from "../api.js";
 import { svgIcon } from "./icons.js";
 import { bindListHotkeys } from "../lib/ui.js";
 import { canUpload, canSeeAudit, isAdmin, isPatient, isTechnician, roleOf } from "../lib/roles.js";
+import { stopReadAloud } from "./laySummary.js";
 
 let requestCount = 0;
 let requestPoll = null;
@@ -198,7 +199,7 @@ export function Shell({ onLogout }) {
   const patientPortal = isPatient(user);
   const patientZh = patientPortal && state.patientLang === "traditionalChinese";
   const togglePatientLang = () => {
-    try { window.speechSynthesis?.cancel(); } catch { /* linkedom */ }
+    stopReadAloud();
     setState({ patientLang: patientZh ? "english" : "traditionalChinese" }, { skipHash: true });
   };
   const root = el("div", { class: `flex ${pinned ? "h-screen" : "min-h-screen"} flex-col bg-gray-200 font-sans text-sm text-slate-900` },

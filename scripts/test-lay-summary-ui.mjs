@@ -129,11 +129,20 @@ async function openPatient(cases) {
   state.user = { role: "patient", userId: "p1", name: "Mei Chen", patientId: "PT-1" };
   state.selectedCaseId = null;
   state.patientBrowse = false;
+  state.patientLang = "english";
   state.page = "my-reports";
   root.innerHTML = "";
   pageTarget = root;
   renderMyReportsPage({ target: root });
   await tick(30);
+}
+async function switchPatientLang(to) {
+  const shell = Shell({ onLogout() {} });
+  const btn = shell.root.querySelector("#patient-lang-toggle");
+  assert.ok(btn, "header language toggle exists for patient");
+  if ((to === "traditionalChinese" && state.patientLang !== "traditionalChinese") || (to === "english" && state.patientLang === "traditionalChinese")) {
+    await click(btn, 30);
+  }
 }
 
 console.log("\n=== the patient's page ===");
@@ -160,20 +169,19 @@ await test("English shows by default with the four parts, and the disclaimer und
   assert.equal(text(root.querySelector("#lay-summary-disclaimer")), LAY.english.disclaimer);
   const headings = [...root.querySelectorAll("#lay-summary h3")].map(text);
   assert.deepEqual(headings, ["What we found", "What it means in plain words", "What happens next", "When to seek help sooner"]);
-  assert.equal(root.querySelector("#lay-lang-en").getAttribute("aria-pressed"), "true");
+  assert.equal(root.querySelector("#lay-lang-en"), null, "patient portal uses the header language toggle instead of a duplicate in-card toggle");
   assert.equal(root.querySelector("#lay-speak-putonghua"), null);
   window.speechSynthesis.spoken = [];
   await click(root.querySelector("#lay-summary-speak"));
-  const spoken = window.speechSynthesis.spoken.at(-1);
+  const spoken = window.speechSynthesis.spoken[0];
   assert.equal(spoken.lang, "en-GB");
   assert.equal(spoken.voice.name, "Google UK English Female");
   assert.match(spoken.text, /lung\./);
   assert.doesNotMatch(spoken.text, /[。，、；：？！]/);
 });
 
-await test("the 繁體中文 toggle switches to the Chinese version, with its own disclaimer, and back", async () => {
-  assert.equal(text(root.querySelector("#lay-lang-zh")), "繁體中文");
-  await click(root.querySelector("#lay-lang-zh"));
+await test("the header 切換繁體中文 toggle switches to the Chinese version, with its own disclaimer, and back", async () => {
+  await switchPatientLang("traditionalChinese");
   assert.equal(text(root.querySelector("#lay-summary h2")), "白話報告摘要");
   assert.match(text(root.querySelector("#lay-summary-body")), /胸部X光顯示右肺下部有一片模糊的陰影/);
   assert.equal(root.querySelector("#lay-summary-body").getAttribute("lang"), "zh-Hant");
@@ -190,16 +198,15 @@ await test("the 繁體中文 toggle switches to the Chinese version, with its ow
   assert.equal(mandarin.voice.name, "Tingting");
   assert.match(mandarin.text, /陰影。$/);
   assert.match(mandarin.text, /胸部X光顯示右肺下部有一片模糊的陰影/);
-  await click(root.querySelector("#lay-lang-en"));
+  await switchPatientLang("english");
   assert.equal(text(root.querySelector("#lay-summary h2")), "In plain language");
   assert.match(text(root.querySelector("#lay-summary-body")), /cloudy area/);
   assert.equal(root.querySelector("#lay-speak-putonghua"), null);
 });
 
-await test("a patient can only read: no edit, endorse or AI control, no field, and only the language / font / speak / PDF buttons", () => {
+await test("a patient can only read: no edit, endorse or AI control, no field, and only the font / speak / navigation / PDF buttons", () => {
   assert.equal(root.querySelectorAll("textarea, input, select, [contenteditable]").length, 0);
-  // Besides the language and text-size buttons there is navigation (Back), Read aloud, and the PDF download.
-  assert.deepEqual([...root.querySelectorAll("button")].map(text).sort(), ["A", "A+", "Back to all reports", "Download PDF", "English", "Read aloud", "繁體中文"]);
+  assert.deepEqual([...root.querySelectorAll("button")].map(text).sort(), ["A", "A+", "Back to all reports", "Download PDF", "Read aloud"]);
   assert.ok(!/second reader|agent|curv|audit|endorse report|run again/i.test(text(root)));
 });
 
@@ -278,10 +285,11 @@ await test("a modern lay summary shows findings badges, questions and glossary; 
   assert.ok(!highlight.checked && highlight.getAttribute("checked") == null, "highlight starts off");
   assert.equal(root.querySelector("#xray-highlight-layer"), null);
   assert.match(text(root.querySelector("#xray-modal-note")), /reference only/);
-  await click(root.querySelector("#lay-lang-zh"));
+  await switchPatientLang("traditionalChinese");
   assert.equal(text(root.querySelector("#view-xray")), "查看X光片");
   assert.equal(text(root.querySelector("#lay-summary h2")), "白話報告摘要");
   assert.match(text(root.querySelector('[data-lay-part="findings"]')), /需跟進/);
+  await switchPatientLang("english");
 });
 
 console.log("\n=== the patient's shell and role helpers ===");

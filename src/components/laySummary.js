@@ -64,6 +64,10 @@ let speakOnFinish = null;
 // Warm up Chrome's asynchronous voice list early so Google Putonghua / UK voices are ready on first click.
 try { window.speechSynthesis?.getVoices?.(); } catch { /* linkedom */ }
 
+export function stopReadAloud() {
+  stopSpeaking();
+}
+
 function stopSpeaking() {
   speakRunId += 1;
   if (speakTimer) {
@@ -239,7 +243,8 @@ function startQueue(chunks, kind, afterCancel, runId, onFinish) {
   speakingAs = kind;
   speakOnFinish = onFinish || null;
   // Chrome drops the chosen voice if speak() follows cancel() in the same turn, falling back to Sinji.
-  if (afterCancel) speakTimer = setTimeout(speakNext, 120);
+  // A timer of 0 leaves that turn without making the next sentence miss a short click.
+  if (afterCancel) speakTimer = setTimeout(speakNext, 0);
   else speakNext();
 }
 

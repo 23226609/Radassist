@@ -336,7 +336,22 @@ test('CSV cells keep quoted commas and quotes', () => {
 
   console.log('\n=== nothing sensitive is committed, nothing external is called ===');
 
-  const ignored = (file) => spawnSync('git', ['check-ignore', '-q', file], { cwd: ROOT }).status === 0;
+  const ignored = (file) => {
+    const res = spawnSync('git', ['check-ignore', '-q', '--', file], { cwd: ROOT, encoding: 'utf8' });
+    if (res.status === 0) return true;
+    // Git will not look through a symlink. The file is still uncommittable when an
+    // ancestor path is ignored and that path is not tracked.
+    if (!/beyond a symbolic link/.test(res.stderr || '')) return false;
+    const parts = file.split('/');
+    for (let i = parts.length - 1; i >= 1; i -= 1) {
+      const parent = parts.slice(0, i).join('/');
+      const parentIgnored = spawnSync('git', ['check-ignore', '-q', '--', parent], { cwd: ROOT }).status === 0;
+      if (!parentIgnored) continue;
+      const tracked = spawnSync('git', ['ls-files', '--', parent], { cwd: ROOT, encoding: 'utf8' });
+      return tracked.stdout.trim() === '';
+    }
+    return false;
+  };
 
   test('the data directory, .env, .netrc and DICOM files are git-ignored', () => {
     for (const file of ['data/mimic/jpg/files/p10/x.jpg', 'data/mimic/reports/a.txt', 'backend/.env', '.env', '.netrc', 'x/film.dcm']) {
