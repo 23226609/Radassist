@@ -2,7 +2,7 @@
 // Urgent rows stay separate and come first. Patients never receive drafts.
 
 import { el, mount } from "../dom.js";
-import { state, setPage } from "../state.js";
+import { state, setPage, replaceQuery } from "../state.js";
 import { api } from "../api.js";
 import { roleOf } from "../lib/roles.js";
 import { refreshNotificationBell } from "./header.js";
@@ -41,7 +41,7 @@ function openNote(item) {
 
 export function renderNotificationsPage({ target }) {
   let rows = [];
-  let page = 1;
+  let page = Math.max(1, Number(state.query?.page) || 1);
   let pages = 1;
   let loading = true;
   let error = "";
@@ -55,6 +55,7 @@ export function renderNotificationsPage({ target }) {
       rows = Array.isArray(data.notifications) ? data.notifications : [];
       page = data.page || nextPage;
       pages = data.pages || 1;
+      if (state.page === "notifications") replaceQuery(page > 1 ? { page: String(page), limit: "20" } : {});
       refreshNotificationBell();
     } catch (err) {
       error = err.message || "Could not load notifications.";
@@ -146,5 +147,5 @@ export function renderNotificationsPage({ target }) {
     ));
   }
 
-  load(1);
+  load(page);
 }

@@ -313,26 +313,32 @@ export function formatReportForDisplay(raw) {
   return cleaned || "The report text is not available.";
 }
 
+let fontScale = "base"; // "base" | "lg"
+
+function bodyTextClass() {
+  return fontScale === "lg" ? "text-[17px] leading-8" : "text-[15px] leading-7";
+}
+
 function statusBadge(status, labels) {
   const follow = status === "follow_up";
   return el("span", {
-    class: `inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+    class: `inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold ${
       follow ? "bg-amber-50 text-amber-800 ring-1 ring-inset ring-amber-200/80" : "bg-emerald-50 text-emerald-800 ring-1 ring-inset ring-emerald-200/80"
     }`,
   },
-    el("span", { class: `h-1.5 w-1.5 rounded-full ${follow ? "bg-amber-500" : "bg-emerald-500"}`, "aria-hidden": "true" }),
+    el("span", { class: `h-2 w-2 rounded-full ${follow ? "bg-amber-500" : "bg-emerald-500"}`, "aria-hidden": "true" }),
     follow ? labels.follow_up : labels.normal
   );
 }
 
 function findingsBlock(version, labels) {
-  return el("div", { class: "py-3.5 first:pt-2", dataset: { layPart: "findings" } },
-    el("h3", { class: "text-[11px] font-bold uppercase tracking-wider text-slate-500" }, labels.findings),
-    el("ul", { class: "mt-2 space-y-2" },
+  return el("div", { class: "space-y-2.5", dataset: { layPart: "findings" } },
+    el("h3", { class: "text-xs font-bold uppercase tracking-wider text-ha-blue" }, labels.findings),
+    el("ul", { class: "space-y-2.5" },
       ...(version.findings || []).map((item) =>
-        el("li", { class: "flex items-start gap-2.5 rounded-lg border border-slate-100 bg-slate-50/70 px-3 py-2" },
+        el("li", { class: "flex items-start gap-2.5 rounded-lg border border-slate-200/80 bg-slate-50/70 px-3.5 py-2.5" },
           statusBadge(item.status, labels),
-          el("span", { class: "min-w-0 flex-1 leading-relaxed text-slate-800" }, String(item.text || ""))
+          el("span", { class: "min-w-0 flex-1 text-slate-800" }, String(item.text || ""))
         )
       )
     )
@@ -342,9 +348,9 @@ function findingsBlock(version, labels) {
 function questionsBlock(version, labels) {
   const items = Array.isArray(version.questions_for_doctor) ? version.questions_for_doctor.filter(Boolean) : [];
   if (!items.length) return null;
-  return el("div", { class: "py-3.5", dataset: { layPart: "questions_for_doctor" } },
-    el("h3", { class: "text-[11px] font-bold uppercase tracking-wider text-slate-500" }, labels.questions_for_doctor),
-    el("ol", { class: "mt-2 list-decimal space-y-1.5 pl-5 text-sm leading-relaxed text-slate-800" },
+  return el("div", { class: "space-y-2", dataset: { layPart: "questions_for_doctor" } },
+    el("h3", { class: "text-xs font-bold uppercase tracking-wider text-ha-blue" }, labels.questions_for_doctor),
+    el("ol", { class: "list-decimal space-y-2 pl-5 text-slate-800" },
       ...items.map((q) => el("li", {}, String(q)))
     )
   );
@@ -353,61 +359,77 @@ function questionsBlock(version, labels) {
 function glossaryBlock(version, labels) {
   const items = Array.isArray(version.glossary) ? version.glossary.filter((g) => g?.term && g?.definition) : [];
   if (!items.length) return null;
-  return el("div", { class: "py-3.5", dataset: { layPart: "glossary" } },
-    el("h3", { class: "text-[11px] font-bold uppercase tracking-wider text-slate-500" }, labels.glossary),
-    el("dl", { class: "mt-2 space-y-2" },
-      ...items.map((g) => el("div", { class: "rounded-lg border border-slate-100 bg-white px-3 py-2" },
-        el("dt", { class: "text-sm font-semibold text-slate-900" }, String(g.term)),
-        el("dd", { class: "mt-0.5 text-sm leading-relaxed text-slate-600" }, String(g.definition))
+  return el("div", { class: "space-y-2", dataset: { layPart: "glossary" } },
+    el("h3", { class: "text-xs font-bold uppercase tracking-wider text-ha-blue" }, labels.glossary),
+    el("dl", { class: "space-y-2" },
+      ...items.map((g) => el("div", { class: "rounded-lg border border-slate-200/80 bg-slate-50/50 px-3.5 py-2.5" },
+        el("dt", { class: "font-semibold text-slate-900" }, String(g.term)),
+        el("dd", { class: "mt-0.5 text-slate-600" }, String(g.definition))
       ))
     )
   );
 }
 
 function modernBody(version, labels, zh) {
-  return el("div", { id: "lay-summary-body", lang: zh ? "zh-Hant" : "en", class: "mt-2 min-h-0 flex-1 divide-y divide-gray-200 overflow-y-auto pb-2 text-sm text-slate-800" },
+  return el("div", { id: "lay-summary-body", lang: zh ? "zh-Hant" : "en", class: `mt-4 min-h-0 flex-1 space-y-5 overflow-y-auto pb-2 ${bodyTextClass()} text-slate-800` },
     findingsBlock(version, labels),
-    el("div", { class: "py-3.5", dataset: { layPart: "plain_explanation" } },
-      el("h3", { class: "text-[11px] font-bold uppercase tracking-wider text-slate-500" }, labels.plain_explanation),
-      el("p", { class: "mt-1 leading-relaxed text-slate-800" }, String(version.plain_explanation || ""))
+    el("div", { class: "space-y-1.5", dataset: { layPart: "plain_explanation" } },
+      el("h3", { class: "text-xs font-bold uppercase tracking-wider text-ha-blue" }, labels.plain_explanation),
+      el("p", { class: "text-slate-800" }, String(version.plain_explanation || ""))
     ),
     questionsBlock(version, labels),
-    el("div", { class: "py-3.5", dataset: { layPart: "when_to_seek_help" } },
-      el("div", { class: "border-l-2 border-amber-500 pl-3" },
-        el("h3", { class: "text-[11px] font-bold uppercase tracking-wider text-amber-800" }, labels.when_to_seek_help),
-        el("p", { class: "mt-1 leading-relaxed text-slate-800" }, String(version.when_to_seek_help || ""))
-      )
+    el("div", { class: "rounded-lg border-l-4 border-amber-500 bg-amber-50/40 px-4 py-3", dataset: { layPart: "when_to_seek_help" } },
+      el("h3", { class: "text-xs font-bold uppercase tracking-wider text-amber-900" }, labels.when_to_seek_help),
+      el("p", { class: "mt-1 text-slate-800" }, String(version.when_to_seek_help || ""))
     ),
     glossaryBlock(version, labels),
-    el("p", { id: "lay-summary-disclaimer", class: "pt-3 text-xs leading-relaxed text-slate-500" }, String(version.disclaimer || ""))
+    el("p", { id: "lay-summary-disclaimer", class: "border-t border-gray-200 pt-3 text-xs leading-relaxed text-slate-500" }, String(version.disclaimer || ""))
   );
 }
 
 function legacyBody(version, labels, zh) {
-  return el("div", { id: "lay-summary-body", lang: zh ? "zh-Hant" : "en", class: "mt-2 min-h-0 flex-1 divide-y divide-gray-200 overflow-y-auto pb-2 text-sm text-slate-800" },
+  return el("div", { id: "lay-summary-body", lang: zh ? "zh-Hant" : "en", class: `mt-4 min-h-0 flex-1 space-y-5 overflow-y-auto pb-2 ${bodyTextClass()} text-slate-800` },
     ...LEGACY_PARTS.map((k) => {
       const isHelp = k === "help";
-      return el("div", {
-        class: isHelp ? "py-3.5" : "py-3.5 first:pt-2",
-        dataset: { layPart: k },
-      },
-        el("div", { class: isHelp ? "border-l-2 border-amber-500 pl-3" : "" },
-          el("h3", { class: `text-[11px] font-bold uppercase tracking-wider ${isHelp ? "text-amber-800" : "text-slate-500"}` }, labels[k]),
-          el("p", { class: "mt-1 leading-relaxed text-slate-800" }, String(version[k]))
-        ));
+      if (isHelp) {
+        return el("div", { class: "rounded-lg border-l-4 border-amber-500 bg-amber-50/40 px-4 py-3", dataset: { layPart: k } },
+          el("h3", { class: "text-xs font-bold uppercase tracking-wider text-amber-900" }, labels[k]),
+          el("p", { class: "mt-1 text-slate-800" }, String(version[k]))
+        );
+      }
+      return el("div", { class: "space-y-1.5", dataset: { layPart: k } },
+        el("h3", { class: "text-xs font-bold uppercase tracking-wider text-ha-blue" }, labels[k]),
+        el("p", { class: "text-slate-800" }, String(version[k]))
+      );
     }),
-    el("p", { id: "lay-summary-disclaimer", class: "pt-3 text-xs leading-relaxed text-slate-500" }, String(version.disclaimer || ""))
+    el("p", { id: "lay-summary-disclaimer", class: "border-t border-gray-200 pt-3 text-xs leading-relaxed text-slate-500" }, String(version.disclaimer || ""))
   );
 }
 
 /** The plain-language summary card. `lang` is "english" or "traditionalChinese". */
-export function laySummaryCard({ caseData, lang, onLang, onRefresh, onRewrite, rewriting = false }) {
+export function laySummaryCard({ caseData, lang, onLang, onRefresh, onRewrite, rewriting = false, showLangToggle = true }) {
   const summary = caseData?.laySummary;
   const version = summary?.[lang];
   const ready = isReady(version);
   const legacy = isLegacy(version);
   const zh = lang === "traditionalChinese";
   const labels = UI[lang] || UI.english;
+
+  const fontToggle = el("div", { class: "inline-flex items-center rounded-md border border-gray-300 bg-gray-100 p-0.5 text-xs font-semibold", role: "group", "aria-label": zh ? "字體大小" : "Text size" },
+    ...[["base", "A", "lay-font-base"], ["lg", "A+", "lay-font-lg"]].map(([key, label, id]) =>
+      el("button", {
+        id,
+        type: "button",
+        "aria-pressed": fontScale === key ? "true" : "false",
+        class: `rounded px-2 py-1 transition ${
+          fontScale === key
+            ? "bg-ha-blue text-white shadow-sm"
+            : "text-slate-600 hover:text-slate-900"
+        }`,
+        onClick: () => { fontScale = key; onLang(lang); },
+      }, label)
+    )
+  );
 
   const toggle = el("div", { class: "inline-flex rounded-md border border-gray-300 bg-gray-100 p-0.5", role: "group", "aria-label": "Language" },
     ...[["english", "English", "lay-lang-en"], ["traditionalChinese", "繁體中文", "lay-lang-zh"]].map(([key, label, id]) =>
@@ -430,7 +452,11 @@ export function laySummaryCard({ caseData, lang, onLang, onRefresh, onRewrite, r
     return el("button", {
       id,
       type: "button",
-      class: "inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50",
+      class: `inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-semibold transition ${
+        active
+          ? "border-ha-blue bg-ha-blue text-white shadow-sm"
+          : "border-gray-300 bg-white text-slate-700 hover:border-ha-blue/60 hover:bg-blue-50/40"
+      }`,
       "aria-label": active ? labels.stopAloud : label,
       onClick: () => {
         if (speaking && speakingAs === kind) {
@@ -441,24 +467,28 @@ export function laySummaryCard({ caseData, lang, onLang, onRefresh, onRewrite, r
         speakSummary(version, legacy, kind, () => onLang(lang));
         onLang(lang);
       },
-    }, svgIcon(active ? "volume-off" : "volume", { size: 13 }), active ? labels.stopAloud : label);
+    }, svgIcon(active ? "volume-off" : "volume", { size: 14 }), active ? labels.stopAloud : label);
   };
-  const speakBtns = ready
-    ? [
-      speakButton("lay-summary-speak", zh ? "cantonese" : "english", labels.readAloud),
-      zh ? speakButton("lay-speak-putonghua", "mandarin", "普通話") : null,
-    ].filter(Boolean)
-    : [];
+
+  const audioBar = ready
+    ? el("div", { class: "mt-3 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-gray-200 bg-slate-50 px-3.5 py-2" },
+      el("span", { class: "text-xs font-medium text-slate-600" }, zh ? "語音朗讀摘要" : "Listen to summary"),
+      el("div", { class: "flex flex-wrap items-center gap-2" },
+        speakButton("lay-summary-speak", zh ? "cantonese" : "english", labels.readAloud),
+        zh ? speakButton("lay-speak-putonghua", "mandarin", "普通話") : null
+      )
+    )
+    : null;
 
   let body;
   if (ready) {
     body = legacy ? legacyBody(version, labels, zh) : modernBody(version, labels, zh);
   } else if (caseData?.laySummaryState === "running") {
-    body = el("p", { id: "lay-summary-pending", class: "mt-3 text-sm text-slate-600" },
+    body = el("p", { id: "lay-summary-pending", class: "mt-4 text-sm text-slate-600" },
       labels.pending,
       onRefresh ? el("button", { id: "lay-summary-refresh", type: "button", class: "ml-2 font-semibold text-ha-blue underline", onClick: onRefresh }, labels.checkAgain) : null);
   } else {
-    body = el("p", { id: "lay-summary-missing", class: "mt-3 text-sm text-slate-600" },
+    body = el("p", { id: "lay-summary-missing", class: "mt-4 text-sm text-slate-600" },
       labels.missing,
       onRewrite
         ? el("button", { id: "lay-summary-rewrite", type: "button", disabled: rewriting, class: "ml-2 font-semibold text-ha-blue underline disabled:opacity-50", onClick: onRewrite },
@@ -466,11 +496,30 @@ export function laySummaryCard({ caseData, lang, onLang, onRefresh, onRewrite, r
         : null);
   }
 
-  return el("section", { id: "lay-summary", class: "flex min-h-0 flex-col rounded-lg border border-gray-300 bg-white p-5 shadow-sm" },
+  const hasFollowUp = !legacy && Array.isArray(version?.findings) && version.findings.some((f) => f.status === "follow_up");
+  const allNormal = !legacy && Array.isArray(version?.findings) && version.findings.length > 0 && !hasFollowUp;
+  const headerBadge = ready && (hasFollowUp || allNormal)
+    ? el("span", {
+      class: `inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+        hasFollowUp
+          ? "bg-amber-50 text-amber-800 ring-1 ring-inset ring-amber-200/80"
+          : "bg-emerald-50 text-emerald-800 ring-1 ring-inset ring-emerald-200/80"
+      }`,
+    },
+      el("span", { class: `h-1.5 w-1.5 rounded-full ${hasFollowUp ? "bg-amber-500" : "bg-emerald-500"}`, "aria-hidden": "true" }),
+      hasFollowUp ? (zh ? "建議跟進" : labels.follow_up) : labels.normal
+    )
+    : null;
+
+  return el("section", { id: "lay-summary", class: "flex min-h-0 flex-col rounded-lg border border-gray-300 bg-white p-6 shadow-sm" },
     el("div", { class: "flex flex-wrap items-center justify-between gap-2 border-b border-gray-200 pb-3" },
-      el("h2", { class: "text-base font-bold text-slate-900" }, labels.cardTitle),
-      el("div", { class: "flex flex-wrap items-center gap-2" }, ...speakBtns, toggle)
+      el("div", { class: "flex flex-wrap items-center gap-2" },
+        el("h2", { class: "text-lg font-bold text-ha-blue" }, labels.cardTitle),
+        headerBadge
+      ),
+      el("div", { class: "flex flex-wrap items-center gap-2" }, fontToggle, showLangToggle ? toggle : null)
     ),
+    audioBar,
     body
   );
 }
@@ -479,8 +528,7 @@ function escapeRegExp(s) {
   return String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function reportNodesWithGlossary(raw, glossary) {
-  const text = formatReportForDisplay(raw);
+function highlightGlossaryNodes(text, glossary) {
   const terms = (Array.isArray(glossary) ? glossary : [])
     .filter((g) => g?.term && g?.definition)
     .map((g) => ({ term: String(g.term).trim(), definition: String(g.definition).trim() }))
@@ -489,7 +537,7 @@ function reportNodesWithGlossary(raw, glossary) {
   if (!terms.length) return [text];
 
   const pattern = new RegExp(`(${terms.map((t) => escapeRegExp(t.term)).join("|")})`, "gi");
-  const parts = text.split(pattern);
+  const parts = String(text || "").split(pattern);
   const lookup = new Map(terms.map((t) => [t.term.toLowerCase(), t]));
   return parts.map((part) => {
     const hit = lookup.get(part.toLowerCase());
@@ -504,28 +552,120 @@ function reportNodesWithGlossary(raw, glossary) {
   });
 }
 
+// Parse standard radiology sections (EXAMINATION, INDICATION, COMPARISON, FINDINGS, IMPRESSION/COMMENT)
+// into structured clinical blocks while preserving every word and falling back cleanly on unstructured text.
+const REPORT_SECTION_RE = /^(EXAMINATION|EXAM|TECHNIQUE|INDICATION|CLINICAL HISTORY|HISTORY|COMPARISON|FINDINGS|IMPRESSION|COMMENT)\s*:?\s*(.*)$/i;
+
+function parseStructuredReport(raw) {
+  const text = formatReportForDisplay(raw);
+  const lines = text.split("\n");
+  const meta = [];
+  const sections = [];
+  let title = "";
+  let current = null;
+
+  const flush = () => {
+    if (!current) return;
+    const body = current.lines.join("\n").trim();
+    if (!body) { current = null; return; }
+    if (["EXAMINATION", "EXAM", "TECHNIQUE", "COMPARISON", "INDICATION", "CLINICAL HISTORY", "HISTORY"].includes(current.key)) {
+      meta.push({ label: current.key, text: body.replace(/\n+/g, " ") });
+    } else {
+      sections.push({ key: current.key, paragraphs: body.split(/\n{2,}/).map((p) => p.replace(/\n+/g, " ").trim()).filter(Boolean) });
+    }
+    current = null;
+  };
+
+  for (const line of lines) {
+    if (!line) {
+      if (current) current.lines.push("");
+      continue;
+    }
+    if (!current && !meta.length && !sections.length && /^(FINAL REPORT|XRAY CHEST.*|CHEST X-?RAY.*)$/i.test(line)) {
+      if (!/^FINAL REPORT$/i.test(line)) title = line;
+      continue;
+    }
+    const m = line.match(REPORT_SECTION_RE);
+    if (m) {
+      flush();
+      const key = m[1].toUpperCase();
+      current = { key, lines: m[2] ? [m[2].trim()] : [] };
+    } else if (current) {
+      current.lines.push(line);
+    } else {
+      return null;
+    }
+  }
+  flush();
+
+  if (!sections.length && !meta.length) return null;
+  return { title, meta, sections };
+}
+
+function structuredReportBody(raw, glossary) {
+  const parsed = parseStructuredReport(raw);
+  if (!parsed) {
+    return el("pre", {
+      id: "endorsed-report-text",
+      class: `mt-4 min-h-0 flex-1 overflow-y-auto whitespace-pre-wrap break-words pb-6 font-sans ${bodyTextClass()} text-slate-800`,
+    }, ...highlightGlossaryNodes(formatReportForDisplay(raw), glossary));
+  }
+
+  return el("div", {
+    id: "endorsed-report-text",
+    class: `mt-4 min-h-0 flex-1 space-y-4 overflow-y-auto pb-6 ${bodyTextClass()} text-slate-800`,
+  },
+    parsed.title
+      ? el("div", { class: "text-xs font-bold uppercase tracking-wider text-slate-500" }, parsed.title)
+      : null,
+    parsed.meta.length
+      ? el("div", { class: "grid grid-cols-1 gap-2.5 rounded-lg border border-slate-200 bg-slate-50/80 p-3.5 text-xs sm:grid-cols-2" },
+        ...parsed.meta.map((item) => {
+          const wide = /INDICATION|HISTORY/i.test(item.label);
+          return el("div", { class: wide ? "sm:col-span-2" : "" },
+            el("div", { class: "text-[10px] font-bold uppercase tracking-wider text-slate-500" }, item.label),
+            el("div", { class: "mt-0.5 font-medium leading-relaxed text-slate-900" }, ...highlightGlossaryNodes(item.text, glossary))
+          );
+        })
+      )
+      : null,
+    ...parsed.sections.map((sec) => {
+      const isConclusion = sec.key === "IMPRESSION" || sec.key === "COMMENT";
+      if (isConclusion) {
+        return el("div", { class: "rounded-lg border border-blue-100 bg-blue-50/45 p-4" },
+          el("h3", { class: "text-[11px] font-bold uppercase tracking-wider text-ha-blue" }, sec.key),
+          el("div", { class: "mt-1.5 space-y-1.5 font-medium text-slate-900" },
+            ...sec.paragraphs.map((p) => el("p", {}, ...highlightGlossaryNodes(p, glossary)))
+          )
+        );
+      }
+      return el("div", { class: "space-y-2" },
+        el("h3", { class: "text-[11px] font-bold uppercase tracking-wider text-slate-500" }, sec.key),
+        ...sec.paragraphs.map((p) => el("p", { class: "text-slate-800" }, ...highlightGlossaryNodes(p, glossary)))
+      );
+    })
+  );
+}
+
 /** The endorsed report card. Text only: nothing in it can be edited. Named by its date, not its case ID. */
 export function endorsedReportCard(caseData, { lang = "english", labels } = {}) {
   const by = caseData?.finalizedByName ? `endorsed by ${caseData.finalizedByName}` : "";
   const line = [reportDate(caseData), by].filter(Boolean).join(" · ");
   const ui = labels || UI[lang] || UI.english;
   const glossary = caseData?.laySummary?.[lang]?.glossary;
-  return el("section", { id: "endorsed-report", class: "flex min-h-0 flex-col rounded-lg border border-gray-300 bg-white p-5 shadow-sm" },
+  return el("section", { id: "endorsed-report", class: "flex min-h-0 flex-col rounded-lg border border-gray-300 bg-white p-6 shadow-sm" },
     el("div", { class: "border-b border-gray-200 pb-3" },
-      el("h2", { class: "text-base font-bold text-slate-900" }, ui.reportTitle),
+      el("h2", { class: "text-lg font-bold text-slate-900" }, ui.reportTitle),
       el("p", { id: "endorsed-report-meta", class: "mt-0.5 text-xs text-slate-500" }, line)
     ),
-    el("pre", {
-      id: "endorsed-report-text",
-      class: "mt-3 min-h-0 flex-1 overflow-y-auto whitespace-pre-wrap break-words pb-6 font-sans text-sm leading-relaxed text-slate-800",
-    }, ...reportNodesWithGlossary(caseData?.reportText, glossary))
+    structuredReportBody(caseData?.reportText, glossary)
   );
 }
 
 /** One screen, two columns: the plain-language summary on the left, the report on the right. */
 export function patientReportView({ caseData, lang, onLang, onRefresh, onRewrite, rewriting }) {
   return el("div", { id: "patient-report-view", class: "grid flex-none gap-4 md:min-h-0 md:flex-1 md:grid-cols-2 md:grid-rows-1" },
-    laySummaryCard({ caseData, lang, onLang, onRefresh, onRewrite, rewriting }),
+    laySummaryCard({ caseData, lang, onLang, onRefresh, onRewrite, rewriting, showLangToggle: false }),
     endorsedReportCard(caseData, { lang })
   );
 }

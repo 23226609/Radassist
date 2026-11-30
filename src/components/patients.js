@@ -2,7 +2,7 @@
 // Patient list and a chart page: history, diagnoses, findings, remarks.
 
 import { el, mount } from "../dom.js";
-import { state, setPage, toast } from "../state.js";
+import { state, setPage, toast, replaceQuery } from "../state.js";
 import { api } from "../api.js";
 import { svgIcon } from "./icons.js";
 import { paginate, paginationBar } from "../lib/pagination.js";
@@ -91,13 +91,13 @@ function openCase(caseId) {
 }
 
 export async function renderPatientsPage({ target }) {
-  let q = "";
+  let q = state.query?.q || "";
   let patients = [];
   let loading = true;
   let error = "";
   let page = 1;
-  let showAll = roleIsAdmin(state.user);
-  let query = "";
+  let showAll = roleIsAdmin(state.user) || Boolean(q);
+  let query = q;
   const selected = new Set();
   const isAdmin = () => roleIsAdmin(state.user);
   target._patientGen = (target._patientGen || 0) + 1;
@@ -204,6 +204,7 @@ export async function renderPatientsPage({ target }) {
             q = query;
             page = 1;
             showAll = true;
+            replaceQuery({ q });
             refresh();
           },
         },

@@ -2,7 +2,7 @@
 // Case list and a case record: history, diagnosis, findings, remarks.
 
 import { el, mount } from "../dom.js";
-import { state, setPage, toast } from "../state.js";
+import { state, setPage, toast, replaceQuery } from "../state.js";
 import { api } from "../api.js";
 import { svgIcon } from "./icons.js";
 import { unwrapLegacyReport } from "./review.js";
@@ -42,7 +42,8 @@ export async function renderRequestedPage({ target }) {
   }, 150), { signal: watch.signal });
 
   async function load() {
-    const data = await api.listCases({ status: "requested" });
+    if (state.page === "requests") replaceQuery({ status: "requested" });
+    const data = await api.listCases({ status: state.query?.status || "requested" });
     const when = (c) => new Date(c.scheduledAt || c.createdAt || 0).getTime() || 0;
     rows = (data.cases || []).slice().sort((a, b) => when(a) - when(b));
   }
@@ -255,11 +256,12 @@ function openReview(caseId, c) {
 }
 
 export async function renderCasesPage({ target }) {
-  let q = "";
-  let status = "all";
-  let urgentOnly = false;
-  let mineOnly = false;
-  let doctorFilter = "";
+  const fromUrl = state.query || {};
+  let q = fromUrl.q || "";
+  let status = fromUrl.status || "all";
+  let urgentOnly = fromUrl.urgent === "1";
+  let mineOnly = fromUrl.mine === "1";
+  let doctorFilter = fromUrl.doctor || "";
   let allCases = [];
   let cases = [];
   let loading = true;
@@ -319,6 +321,16 @@ export async function renderCasesPage({ target }) {
     }
   }
 
+  function publishQuery() {
+    replaceQuery({
+      q,
+      status: status !== "all" ? status : "",
+      urgent: urgentOnly ? "1" : "",
+      mine: mineOnly ? "1" : "",
+      doctor: doctorFilter,
+    });
+  }
+
   function setFilter(next, { urgent = false, mine = false } = {}) {
     status = next;
     urgentOnly = urgent;
@@ -326,6 +338,7 @@ export async function renderCasesPage({ target }) {
     if (mine) doctorFilter = "";
     page = 1;
     selected.clear();
+    publishQuery();
     refresh();
   }
 
@@ -334,6 +347,7 @@ export async function renderCasesPage({ target }) {
     if (mineOnly) mineOnly = false;
     page = 1;
     selected.clear();
+    publishQuery();
     cases = applyLocalFilters(allCases);
     render();
   }
@@ -534,7 +548,7 @@ export async function renderCasesPage({ target }) {
                     value: q,
                     placeholder: "Case, patient or diagnosis",
                     onQuery: (value) => { q = value; },
-                    onSearch: () => { page = 1; selected.clear(); refresh(); },
+                    onSearch: () => { page = 1; selected.clear(); publishQuery(); refresh(); },
                   })
                 ),
                 isAdmin() && bulkDeleteButton({ count: selected.size, onClick: deleteSelected })

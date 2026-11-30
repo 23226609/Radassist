@@ -11,10 +11,12 @@ export const state = {
   cases: [],          // all cases cached in memory
   selectedCaseId: null,
   patientBrowse: false, // a patient pressed Back: show the list of reports even when there is only one
+  patientLang: "english", // "english" | "traditionalChinese" for the Patient Portal
   selectedPatientId: null,
   pendingRequestId: null,
   shareToken: null,
   pendingFilter: { status: "all", q: "", urgentOnly: false },
+  query: {},          // the list filters currently in the address bar, same values sent to the API
   loading: false,
   errorMsg: "",
   toast: "",          // transient banner text
@@ -38,6 +40,28 @@ function writeHash(hash, { replace } = {}) {
   } catch { /* linkedom / tests */ }
 }
 
+export function compactQuery(query) {
+  const out = {};
+  for (const [key, value] of Object.entries(query || {})) {
+    if (value === undefined || value === null || value === false || value === "") continue;
+    out[key] = value === true ? "1" : String(value);
+  }
+  return out;
+}
+
+export function queryString(query) {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(compactQuery(query))) params.set(key, value);
+  const text = params.toString();
+  return text ? `?${text}` : "";
+}
+
+function queryFromHash(hash) {
+  const full = String(hash || "").replace(/^#/, "");
+  const text = full.includes("?") ? full.slice(full.indexOf("?") + 1) : "";
+  return compactQuery(Object.fromEntries(new URLSearchParams(text)));
+}
+
 export function parseHash(hash = currentHash()) {
   const raw = String(hash || "").replace(/^#/, "").split("?")[0];
   const parts = raw.split("/").filter(Boolean).map((part) => {
@@ -45,39 +69,43 @@ export function parseHash(hash = currentHash()) {
     catch { return part; }
   });
   const head = String(parts[0] || "").toLowerCase();
+  let route;
   if (!head || head === "dashboard" || head === "worklist") {
-    return { page: "dashboard", selectedCaseId: null, selectedPatientId: null };
-  }
-  if (head === "login") return { page: "login" };
-  if (head === "register") return { page: "register" };
-  if (head === "audit") return { page: "audit" };
-  if (head === "patients") {
-    if (parts[1] === "new") return { page: "new-patient" };
-    if (parts[1]) return { page: "patient", selectedPatientId: parts.slice(1).join("/") };
-    return { page: "patients", selectedPatientId: null };
-  }
-  if (head === "cases") {
-    if (parts[1] === "new") return { page: "new" };
-    if (parts[1]) return { page: "case", selectedCaseId: parts[1] };
-    return { page: "cases", selectedCaseId: null };
-  }
-  if (head === "review" && parts[1]) return { page: "review", selectedCaseId: parts[1] };
-  if (head === "share" && parts[1]) return { page: "share", shareToken: parts.slice(1).join("/") };
-  if (head === "users") return { page: "users" };
-  if (head === "audit") return { page: "audit" };
-  if (head === "beds") return { page: "beds" };
-  if (head === "monitor") return { page: "monitor" };
-  if (head === "labs") return { page: "labs" };
-  if (head === "notes") return { page: "notes" };
-  if (head === "requests") return { page: "requests" };
-  if (head === "my-appointments") return { page: "my-appointments" };
-  if (head === "my-reports") return { page: "my-reports", selectedCaseId: parts[1] || null };
-  if (head === "notifications") return { page: "notifications" };
-  if (head === "new") return { page: "new" };
-  return { page: "dashboard" };
+    route = { page: "dashboard", selectedCaseId: null, selectedPatientId: null };
+  } else if (head === "login") route = { page: "login" };
+  else if (head === "register") route = { page: "register" };
+  else if (head === "patients") {
+    if (parts[1] === "new") route = { page: "new-patient" };
+    else if (parts[1]) route = { page: "patient", selectedPatientId: parts.slice(1).join("/") };
+    else route = { page: "patients", selectedPatientId: null };
+  } else if (head === "cases") {
+    if (parts[1] === "new") route = { page: "new" };
+    else if (parts[1]) route = { page: "case", selectedCaseId: parts[1] };
+    else route = { page: "cases", selectedCaseId: null };
+  } else if (head === "review" && parts[1]) route = { page: "review", selectedCaseId: parts[1] };
+  else if (head === "share" && parts[1]) route = { page: "share", shareToken: parts.slice(1).join("/") };
+  else if (head === "users") route = { page: "users" };
+  else if (head === "audit") route = { page: "audit" };
+  else if (head === "beds") route = { page: "beds" };
+  else if (head === "monitor") route = { page: "monitor" };
+  else if (head === "labs") route = { page: "labs" };
+  else if (head === "notes") route = { page: "notes" };
+  else if (head === "requests") route = { page: "requests" };
+  else if (head === "my-appointments") route = { page: "my-appointments" };
+  else if (head === "my-reports") route = { page: "my-reports", selectedCaseId: parts[1] || null };
+  else if (head === "notifications") route = { page: "notifications" };
+  else if (head === "new") route = { page: "new" };
+  else route = { page: "dashboard" };
+  const query = queryFromHash(hash);
+  if (Object.keys(query).length) route.query = query;
+  return route;
 }
 
 export function hashFor(s = state) {
+  return pathFor(s) + queryString(s.query);
+}
+
+function pathFor(s = state) {
   switch (s.page) {
     case "login": return "#/login";
     case "register": return "#/register";
@@ -118,12 +146,14 @@ export function hashFor(s = state) {
 export function applyHash() {
   const next = parseHash();
   const page = next.page || "dashboard";
-  const patch = { page };
+  const query = next.query || {};
+  const patch = { page, query };
   if (next.selectedCaseId !== undefined) patch.selectedCaseId = next.selectedCaseId;
   if (next.selectedPatientId !== undefined) patch.selectedPatientId = next.selectedPatientId;
   if (next.shareToken !== undefined) patch.shareToken = next.shareToken;
   if (
     page === state.page
+    && queryString(query) === queryString(state.query)
     && (next.selectedCaseId === undefined || next.selectedCaseId === state.selectedCaseId)
     && (next.selectedPatientId === undefined || next.selectedPatientId === state.selectedPatientId)
     && (next.shareToken === undefined || next.shareToken === state.shareToken)
@@ -132,6 +162,12 @@ export function applyHash() {
   }
   setState(patch, { skipHash: true });
   return true;
+}
+
+// Put the current list filters in the address bar without remounting the page.
+export function replaceQuery(query) {
+  state.query = compactQuery(query);
+  writeHash(hashFor(state), { replace: true });
 }
 
 export function setState(patch, { skipHash, replaceHash } = {}) {
@@ -143,7 +179,7 @@ export function setState(patch, { skipHash, replaceHash } = {}) {
 }
 
 export function setPage(page, payload = {}) {
-  setState({ page, ...payload });
+  setState({ query: {}, page, ...payload });
 }
 
 export function subscribe(fn) {

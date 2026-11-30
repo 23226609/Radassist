@@ -196,10 +196,10 @@ await test("the 繁體中文 toggle switches to the Chinese version, with its ow
   assert.equal(root.querySelector("#lay-speak-putonghua"), null);
 });
 
-await test("a patient can only read: no edit, endorse or AI control, no field, and only the language / speak / PDF buttons", () => {
+await test("a patient can only read: no edit, endorse or AI control, no field, and only the language / font / speak / PDF buttons", () => {
   assert.equal(root.querySelectorAll("textarea, input, select, [contenteditable]").length, 0);
-  // Besides the language buttons there is navigation (Back), Read aloud, and the PDF download.
-  assert.deepEqual([...root.querySelectorAll("button")].map(text).sort(), ["Back to all reports", "Download PDF", "English", "Read aloud", "繁體中文"]);
+  // Besides the language and text-size buttons there is navigation (Back), Read aloud, and the PDF download.
+  assert.deepEqual([...root.querySelectorAll("button")].map(text).sort(), ["A", "A+", "Back to all reports", "Download PDF", "English", "Read aloud", "繁體中文"]);
   assert.ok(!/second reader|agent|curv|audit|endorse report|run again/i.test(text(root)));
 });
 

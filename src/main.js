@@ -30,7 +30,7 @@ const app = document.getElementById("app");
 async function logout() {
   stopAnalysisWatch();
   try { await api.logout(); } catch { /* ignore */ }
-  setState({ user: null, token: null, page: "login", cases: [], selectedCaseId: null, selectedPatientId: null });
+  setState({ user: null, token: null, page: "login", query: {}, cases: [], selectedCaseId: null, selectedPatientId: null });
 }
 
 function routeFromHash(user) {
@@ -44,6 +44,7 @@ function routeFromHash(user) {
     selectedCaseId: route.selectedCaseId ?? null,
     selectedPatientId: route.selectedPatientId ?? null,
     shareToken: route.shareToken ?? null,
+    query: route.query || {},
   };
 }
 
@@ -76,7 +77,7 @@ async function bootstrap() {
       const me = await api.me();
       setState({ user: me.user }, { skipHash: true });
     } catch {
-      setState({ token: null, user: null, page: "login" });
+      setState({ token: null, user: null, page: "login", query: {} });
     }
   } else {
     const route = parseHash();

@@ -2,7 +2,7 @@
 // navy title bar, permanent MODULES column, gray workspace, status footer.
 
 import { el } from "../dom.js";
-import { state, setPage } from "../state.js";
+import { state, setPage, setState } from "../state.js";
 import { api } from "../api.js";
 import { svgIcon } from "./icons.js";
 import { bindListHotkeys } from "../lib/ui.js";
@@ -138,10 +138,11 @@ function sidebar({ drawer = false } = {}) {
     ...(canSeeAudit(state.user) ? [{ page: "audit", icon: "shield", label: "Audit log" }] : []),
     ...(isAdmin(state.user) ? [{ page: "users", icon: "users", label: "Users" }] : []),
   ];
+  const patientZh = patientOnly && state.patientLang === "traditionalChinese";
   const groups = patientOnly
     ? [[
-      { page: "my-appointments", icon: "calendar", label: "My appointments" },
-      { page: "my-reports", icon: "file-text", label: "My reports" },
+      { page: "my-appointments", icon: "calendar", label: patientZh ? "我的預約" : "My appointments" },
+      { page: "my-reports", icon: "file-text", label: patientZh ? "我的報告" : "My reports" },
     ]]
     : [index, ward, imaging, admin].filter((group) => group.length);
 
@@ -195,6 +196,11 @@ export function Shell({ onLogout }) {
     menuButton?.setAttribute("aria-expanded", open ? "true" : "false");
   }
   const patientPortal = isPatient(user);
+  const patientZh = patientPortal && state.patientLang === "traditionalChinese";
+  const togglePatientLang = () => {
+    try { window.speechSynthesis?.cancel(); } catch { /* linkedom */ }
+    setState({ patientLang: patientZh ? "english" : "traditionalChinese" }, { skipHash: true });
+  };
   const root = el("div", { class: `flex ${pinned ? "h-screen" : "min-h-screen"} flex-col bg-gray-200 font-sans text-sm text-slate-900` },
     el("header", { class: "z-10 flex flex-wrap items-center justify-between gap-2 border-b-4 border-[#d9d3bc] bg-ha-paper p-2 text-stone-900 shadow-md" },
       el("div", { class: "flex min-w-0 items-center gap-2" },
@@ -215,6 +221,14 @@ export function Shell({ onLogout }) {
         patientPortal ? null : el("span", { class: "hidden capitalize xl:inline" }, user.role || ""),
         patientPortal ? null : el("span", { class: "hidden xl:inline" }, `Dept: ${deptCode(user)}`),
         patientPortal ? null : el("span", { class: "hidden xl:inline" }, "Workstation: Demo radiology"),
+        patientPortal
+          ? el("button", {
+              id: "patient-lang-toggle",
+              type: "button",
+              class: "rounded border border-stone-400 bg-white px-2.5 py-1 font-semibold text-stone-800 hover:bg-[#e4dfcc] focus:outline-none focus:ring-2 focus:ring-stone-300",
+              onClick: togglePatientLang,
+            }, patientZh ? "Switch to English" : "切換繁體中文")
+          : null,
         el("button", {
           id: "notification-bell",
           type: "button",

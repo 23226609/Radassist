@@ -1,12 +1,12 @@
 // Admin-only user list: enable or disable accounts.
 
 import { el, mount } from "../dom.js";
-import { state, toast } from "../state.js";
+import { state, toast, replaceQuery } from "../state.js";
 import { api } from "../api.js";
 import { PAGE, searchField, emptyState, pageHeading } from "../lib/ui.js";
 
 export async function renderUsersPage({ target }) {
-  let q = "";
+  let q = state.query?.q || "";
   let users = [];
   let loading = true;
   let error = "";
@@ -166,7 +166,7 @@ export async function renderUsersPage({ target }) {
             value: q,
             placeholder: "Search name, username, or email…",
             onQuery: (value) => { q = value; },
-            onSearch: refresh,
+            onSearch: () => { replaceQuery({ q }); refresh(); },
           })
         ),
         error

@@ -4,7 +4,7 @@
 
 import { el, mount } from "../dom.js";
 import { api } from "../api.js";
-import { state, setPage, toast } from "../state.js";
+import { state, setPage, toast, replaceQuery } from "../state.js";
 import { patientDisplayName } from "../lib/tags.js";
 import { canEditPatient, canArrangeLab } from "../lib/roles.js";
 
@@ -370,8 +370,8 @@ function trendPanel(observations, hour, onHour, patientId, { compact = false, on
   );
 }
 
-async function loadPatients() {
-  const data = await api.listPatients();
+async function loadPatients(params = {}) {
+  const data = await api.listPatients(params);
   return data.patients || [];
 }
 
@@ -496,9 +496,9 @@ export async function renderMonitorPage({ target, patientId: focusId = "", embed
   const form = { hr: "", rr: "", sbp: "", spo2: "", temp: "", wbc: "", lactate: "", crp: "" };
   let trendHour = 11;
   let hourNote = "";
-  let wardFilter = "all";
-  let findQuery = "";
-  let showFilter = "all";
+  let wardFilter = embedded ? "all" : (state.query?.ward || "all");
+  let findQuery = embedded ? "" : (state.query?.q || "");
+  let showFilter = embedded ? "all" : (state.query?.show || "all");
   let chooseToken = 0;
   const canEdit = canEditPatient(state.user);
 
@@ -540,6 +540,13 @@ export async function renderMonitorPage({ target, patientId: focusId = "", embed
   // If the open chart is no longer in that set, open the first match so the
   // page actually changes.
   function applyFilters() {
+    if (!embedded) {
+      replaceQuery({
+        q: findQuery.trim(),
+        ward: wardFilter !== "all" ? wardFilter : "",
+        show: showFilter !== "all" ? showFilter : "",
+      });
+    }
     const list = matchingPatients();
     const still = selected && list.some((p) => p.patientId === selected.patientId);
     if (!list.length) {

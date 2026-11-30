@@ -9,7 +9,7 @@
 // A patient with exactly one report goes straight to it.
 
 import { el, mount } from "../dom.js";
-import { state, setPage } from "../state.js";
+import { state, setPage, setState } from "../state.js";
 import { api } from "../api.js";
 import { emptyState } from "../lib/ui.js";
 import { svgIcon } from "./icons.js";
@@ -48,7 +48,7 @@ export function renderMyReportsPage({ target }) {
   let cases = remembered || [];
   let loading = !remembered;
   let error = "";
-  let lang = "english";
+  let lang = state.patientLang === "traditionalChinese" ? "traditionalChinese" : "english";
   let pdfBusy = false;
   let pdfError = "";
   let xrayOpen = false;
@@ -216,26 +216,27 @@ export function renderMyReportsPage({ target }) {
   function reportBar(current) {
     // A PDF is made only from an endorsed report.
     const canPdf = current.status === "finalized";
+    const zh = lang === "traditionalChinese";
     const ui = XRAY_UI[lang] || XRAY_UI.english;
     const canFilm = Boolean(current.imageId || current.imageUrl);
-    return el("div", { id: "report-bar", class: "flex shrink-0 flex-wrap items-center gap-3 rounded-xl border border-slate-200/90 bg-white px-4 py-3 shadow-sm" },
+    return el("div", { id: "report-bar", class: "flex shrink-0 flex-wrap items-center gap-3 rounded-lg border border-gray-300 bg-white px-4 py-2.5 shadow-sm" },
       el("button", {
         id: "back-to-reports",
         type: "button",
-        class: "inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-sm font-semibold text-slate-700 transition hover:border-slate-300 hover:bg-slate-100 hover:text-slate-900",
+        class: "inline-flex items-center gap-1.5 rounded border border-gray-300 bg-gray-50 px-3 py-1.5 text-sm font-semibold text-slate-700 transition hover:bg-gray-100 hover:text-slate-900",
         onClick: back,
-      }, svgIcon("arrow-left", { size: 14 }), "Back to all reports"),
-      el("div", { class: "hidden h-5 w-px bg-slate-200 sm:block", "aria-hidden": "true" }),
-      el("h1", { class: "flex flex-wrap items-center gap-2 text-lg font-bold tracking-tight tabular-nums text-slate-900" },
-        reportDate(current) || "Report",
-        el("span", { class: "rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600" }, examLabel(current))),
+      }, svgIcon("arrow-left", { size: 14 }), zh ? "返回報告列表" : "Back to all reports"),
+      el("div", { class: "hidden h-5 w-px bg-gray-200 sm:block", "aria-hidden": "true" }),
+      el("h1", { class: "flex flex-wrap items-center gap-2 text-lg font-bold tracking-tight tabular-nums text-ha-blue" },
+        reportDate(current) || (zh ? "報告" : "Report"),
+        el("span", { class: "rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600" }, examLabel(current))),
       el("div", { class: "ml-auto flex flex-wrap items-center gap-2.5" },
         pdfError ? el("span", { id: "pdf-error", class: "text-xs font-medium text-red-700" }, pdfError) : null,
         canFilm
           ? el("button", {
             id: "view-xray",
             type: "button",
-            class: "inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-semibold text-slate-800 shadow-sm transition hover:bg-slate-50",
+            class: "inline-flex items-center gap-1.5 rounded border border-gray-300 bg-white px-3.5 py-2 text-sm font-semibold text-slate-800 shadow-sm transition hover:bg-slate-50",
             onClick: () => openXray(current),
           }, svgIcon("image", { size: 14 }), ui.view)
           : null,
@@ -244,16 +245,17 @@ export function renderMyReportsPage({ target }) {
             id: "download-pdf",
             type: "button",
             disabled: pdfBusy,
-            class: "inline-flex items-center gap-1.5 rounded-lg bg-ha-blue px-3.5 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-900 disabled:opacity-60",
+            class: "inline-flex items-center gap-1.5 rounded bg-ha-blue px-3.5 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-900 disabled:opacity-60",
             onClick: () => download(current),
-          }, svgIcon("download", { size: 14 }), pdfBusy ? "Making PDF…" : "Download PDF")
+          }, svgIcon("download", { size: 14 }), pdfBusy ? (zh ? "正在製作 PDF…" : "Making PDF…") : (zh ? "下載 PDF" : "Download PDF"))
           : null)
     );
   }
 
   function paint() {
     const current = openReport();
-    const shell = "mx-auto flex h-full min-h-0 w-full max-w-6xl flex-col gap-4 overflow-y-auto px-4 py-5 sm:px-6 md:overflow-hidden";
+    const zh = lang === "traditionalChinese";
+    const shell = "mx-auto flex h-full min-h-0 w-full max-w-6xl flex-col gap-4 overflow-y-auto px-4 py-4 sm:px-6 md:overflow-hidden";
 
     if (current) {
       mount(target, el("div", { id: "my-reports", class: shell },
@@ -261,7 +263,11 @@ export function renderMyReportsPage({ target }) {
         patientReportView({
           caseData: current,
           lang,
-          onLang: (key) => { lang = key; paint(); },
+          onLang: (key) => {
+            lang = key;
+            if (state.patientLang !== key) setState({ patientLang: key }, { skipHash: true });
+            else paint();
+          },
           onRefresh: load,
         }),
         xrayOpen ? xrayModal(current) : null
@@ -270,29 +276,33 @@ export function renderMyReportsPage({ target }) {
     }
 
     mount(target, el("div", { id: "my-reports", class: `${shell} max-w-5xl md:overflow-y-auto` },
-      el("div", { class: "flex shrink-0 flex-wrap items-end justify-between gap-3 border-b border-slate-200/80 pb-4" },
+      el("div", { class: "flex shrink-0 flex-wrap items-end justify-between gap-3 border-b border-gray-300 pb-3" },
         el("div", {},
-          el("h1", { class: "text-2xl font-bold tracking-tight text-slate-900" }, "My reports"),
+          el("h1", { class: "text-xl font-bold text-ha-blue" }, zh ? "我的報告" : "My reports"),
           state.user?.name
-            ? el("p", { class: "mt-1 text-sm text-slate-500" }, `Signed in as ${state.user.name}`)
+            ? el("p", { class: "mt-0.5 text-xs text-slate-500" }, zh ? `已登入：${state.user.name}` : `Signed in as ${state.user.name}`)
             : null
         ),
         cases.length
-          ? el("span", { class: "inline-flex items-center rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-600" },
-            cases.length === 1 ? "1 report" : `${cases.length} reports`)
+          ? el("span", { class: "inline-flex items-center rounded-full bg-white px-3 py-1 text-xs font-semibold text-slate-600 ring-1 ring-gray-300" },
+            zh ? `${cases.length} 份報告` : (cases.length === 1 ? "1 report" : `${cases.length} reports`))
           : null
       ),
       loading
-        ? el("div", { class: "rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500 shadow-sm" }, "Loading…")
+        ? el("div", { class: "rounded-lg border border-gray-300 bg-white p-8 text-center text-sm text-slate-500 shadow-sm" }, zh ? "載入中…" : "Loading…")
         : null,
       error
-        ? el("p", { id: "my-reports-error", class: "rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700" }, error)
+        ? el("p", { id: "my-reports-error", class: "rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700" }, error)
         : null,
       !loading && !error && !cases.length
-        ? emptyState({ title: "You have no reports yet", hint: "A report appears here after your doctor's radiologist has reviewed it.", icon: "file-text" })
+        ? emptyState({
+          title: zh ? "暫未有報告" : "You have no reports yet",
+          hint: zh ? "放射科醫生完成審核後，報告會顯示於此。" : "A report appears here after your doctor's radiologist has reviewed it.",
+          icon: "file-text",
+        })
         : null,
-      cases.length ? el("p", { class: "text-sm text-slate-600" }, "Choose a report to open.") : null,
-      cases.length ? reportChoiceList({ cases, onSelect: choose }) : null
+      cases.length ? el("p", { class: "text-sm text-slate-600" }, zh ? "選擇一份報告查看白話摘要及完整報告。" : "Choose a report to open.") : null,
+      cases.length ? reportChoiceList({ cases, onSelect: choose, lang }) : null
     ));
   }
 

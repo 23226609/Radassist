@@ -2,7 +2,7 @@
 // Case dashboard with search + status filter + click-through to review.
 
 import { el, mount } from "../dom.js";
-import { state, setPage, toast } from "../state.js";
+import { state, setPage, toast, replaceQuery } from "../state.js";
 import { api } from "../api.js";
 import { needsAzureDiagnosis } from "../lib/diagnosis.js";
 import { paginate, paginationBar, fitPageSize, PAGE_SIZE } from "../lib/pagination.js";
@@ -49,9 +49,10 @@ export async function renderDashboardPage({ target }) {
 
   // State scoped to this render call so we can re-fetch without leaking
   // listeners.
-  let q = state.pendingFilter.q;
-  let status = state.pendingFilter.status === "pending" ? "all" : (state.pendingFilter.status || "all");
-  let urgentOnly = Boolean(state.pendingFilter.urgentOnly);
+  const fromUrl = state.query || {};
+  let q = fromUrl.q ?? state.pendingFilter.q;
+  let status = fromUrl.status || (state.pendingFilter.status === "pending" ? "all" : (state.pendingFilter.status || "all"));
+  let urgentOnly = fromUrl.urgent === "1" || (!fromUrl.status && !fromUrl.q && Boolean(state.pendingFilter.urgentOnly));
   let cases = [];
   let stats = null;
   let loading = true;
@@ -146,13 +147,23 @@ export async function renderDashboardPage({ target }) {
     }));
   }
 
+  function publishQuery() {
+    state.pendingFilter.q = q;
+    state.pendingFilter.status = status;
+    state.pendingFilter.urgentOnly = urgentOnly;
+    replaceQuery({
+      q,
+      status: status !== "all" ? status : "",
+      urgent: urgentOnly ? "1" : "",
+    });
+  }
+
   function setFilter(next, { urgent = false } = {}) {
     status = next;
     urgentOnly = urgent;
-    state.pendingFilter.status = next;
-    state.pendingFilter.urgentOnly = urgent;
     page = 1;
     selected.clear();
+    publishQuery();
     refresh();
   }
 
@@ -326,8 +337,8 @@ export async function renderDashboardPage({ target }) {
                   searchField({
                     value: q,
                     placeholder: "Patient or diagnosis",
-                    onQuery: (value) => { q = value; state.pendingFilter.q = value; },
-                    onSearch: () => { page = 1; selected.clear(); refresh(); },
+                    onQuery: (value) => { q = value; },
+                    onSearch: () => { page = 1; selected.clear(); publishQuery(); refresh(); },
                   })
                 ),
                 isAdmin() && bulkDeleteButton({ count: selected.size, onClick: deleteSelected })
@@ -399,5 +410,6 @@ export async function renderDashboardPage({ target }) {
     }
   }
 
+  if (q || status !== "all" || urgentOnly) publishQuery();
   await refresh();
 }

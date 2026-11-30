@@ -2,7 +2,7 @@
 // Admin/doctor-only audit log page with simple filtering.
 
 import { el, mount } from "../dom.js";
-import { state, toast } from "../state.js";
+import { state, toast, replaceQuery } from "../state.js";
 import { api } from "../api.js";
 import { svgIcon } from "./icons.js";
 import { paginate, paginationBar } from "../lib/pagination.js";
@@ -27,8 +27,8 @@ const ACTION_TONE = {
 
 export async function renderAuditPage({ target }) {
   let logs = [];
-  let q = "";
-  let action = "";
+  let q = state.query?.q || "";
+  let action = state.query?.action || "";
   let loading = true;
   let error = "";
   let page = 1;
@@ -107,12 +107,12 @@ export async function renderAuditPage({ target }) {
             value: q,
             placeholder: "Search details, action, user, case id…",
             onQuery: (value) => { q = value; },
-            onSearch: () => { page = 1; selected.clear(); refresh(); },
+            onSearch: () => { page = 1; selected.clear(); replaceQuery({ q, action }); refresh(); },
           }),
           el("select", {
             class: "rounded-xl border border-slate-300 bg-white px-3 py-2.5 outline-none focus:border-ha-blue",
             value: action,
-            onChange: (e) => { action = e.target.value; page = 1; selected.clear(); refresh(); },
+            onChange: (e) => { action = e.target.value; page = 1; selected.clear(); replaceQuery({ q, action }); refresh(); },
           },
             el("option", { value: "" }, "All actions"),
             ...Object.keys(ACTION_TONE).map((a) => el("option", { value: a }, a))
