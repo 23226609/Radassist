@@ -82,7 +82,7 @@ The UI is **not React**. Pages are plain modules that build DOM with `src/dom.js
 
 Lab Orders are hidden from technicians and radiologists. The medication chart is not part of this system. The audit log is admin-only. Legacy `nurse` accounts are treated as **technician**.
 
-Public `POST /api/auth/register` exists for demo signup. Treat that as demo-only.
+A **patient** account is read-only. It can open **My appointments**, **My reports**, and its own **Notifications**. It cannot book, upload, edit, endorse, or see another person’s film. `POST /api/auth/register` is admin-only; self-signup is closed. The **Users** page is how an administrator adds an account, including a patient account tied to a patient ID.
 
 ---
 
@@ -135,7 +135,7 @@ A **measurement** is a line on the film: `x1`, `y1`, `x2`, `y2` (percent of the 
 
 ### Other collections
 
-- `users` — bcrypt passwords, roles `technician` \| `radiologist` \| `doctor` \| `admin`, `isActive`
+- `users` — bcrypt passwords, roles `technician` \| `radiologist` \| `doctor` \| `admin` \| `patient`, `isActive`. A patient row also has `patientId`. `lastDigestAt` is the last notification digest that account was considered for.
 - `auditlogs` — login, create/update/finalize/delete, AI analyse
 - GridFS bucket `images`
 
@@ -147,21 +147,24 @@ A **measurement** is a line on the film: `x1`, `y1`, `x2`, `y2` (percent of the 
 
 Open http://localhost:5173. JWT is stored in `localStorage` as `radassist.auth`. Vite proxies `/api` to port 5002.
 
-Demo users (seeded). Each password is whatever you set in `backend/.env`; none is stored in the code:
+Demo users (seeded). The password for each seeded account is the matching `SEED_*_PASSWORD` in `backend/.env`. Those values are not printed here.
 
-| Role | Username | Password variable in `backend/.env` | Name |
-| --- | --- | --- | --- |
-| Technician | `tech` | `SEED_TECH_PASSWORD` | Jamie Lee |
-| Radiologist | `priya` | `SEED_PRIYA_PASSWORD` | Dr. Priya Nair |
-| Radiologist | `marcus` | `SEED_MARCUS_PASSWORD` | Dr. Marcus Chen |
-| Referring doctor | `doctor` | `SEED_DOCTOR_PASSWORD` | Dr. Alex Wong |
-| Admin | `admin` | `SEED_ADMIN_PASSWORD` | System Admin |
+| Role | Username | Password variable in `backend/.env` | Name | Lands on |
+| --- | --- | --- | --- | --- |
+| Technician | `tech` | `SEED_TECH_PASSWORD` | Jamie Lee | Requested case |
+| Radiologist | `priya` | `SEED_PRIYA_PASSWORD` | Dr. Priya Nair | X-ray Worklist |
+| Radiologist | `marcus` | `SEED_MARCUS_PASSWORD` | Dr. Marcus Chen | X-ray Worklist |
+| Referring doctor | `doctor` | `SEED_DOCTOR_PASSWORD` | Dr. Alex Wong | Patient Master |
+| Admin | `admin` | `SEED_ADMIN_PASSWORD` | System Admin | X-ray Worklist |
+| Patient | `patient` | set on the Users page, not by seed | Mei Chen (`PT-2026-0018`) | My reports |
 
-`npm run seed` and `npm run reset-demo-passwords` (in `backend/`) read those five variables and stop, changing nothing, if one is missing or still says `CHANGE_ME`. Copy `backend/.env.example` to `backend/.env` and fill them in. The login page's one-click demo buttons still carry their own fixed demo passwords, so they only work while the accounts use those values (see "Engineering" below).
+`npm run seed` and `npm run reset-demo-passwords` (in `backend/`) read the five `SEED_*_PASSWORD` variables and stop, changing nothing, if one is missing or still says `CHANGE_ME`. Copy `backend/.env.example` to `backend/.env` and fill them in. `scripts/test-e2e-case.mjs` also needs `SEED_ADMIN_PASSWORD` and a backend already listening on `PORT`.
+
+The login page keeps five **Classroom demo credentials** buttons (`src/components/login.js`). They fill a fixed classroom password and sign that account in. They work only while the database passwords match those classroom values. They stay on the page for the viva; do not ship that screen to a public host.
 
 Only an administrator can create an account (`POST /api/auth/register` needs an admin token; the **Users** page does the same job).
 
-Press `/` on list pages to focus search.
+List filters are part of the address bar, after the hash, and the same values are sent to the API. Examples: `#/dashboard?q=Mei&status=finalized`, `#/cases?q=Mei&urgent=1`, `#/patients?q=PT-2026-0018`, `#/requests?status=requested`, `#/users?q=priya`, `#/audit?q=login&action=LOGIN`, `#/notifications?page=2&limit=20`, `#/monitor?q=Chen&ward=A&show=urgent`. Opening that link restores the filter. A technician does not keep a radiologist’s **My cases** filter. Press `/` on list pages to focus search.
 
 ### 2. Patient chart
 
@@ -324,6 +327,9 @@ Filterable log of logins, case and patient mutations, AI runs, endorsements, del
 | `share` | `shareView.js` | Public endorsed report (`#/share/<token>`) |
 | `audit` | `audit.js` | Admin trail |
 | `users` | `users.js` | Admin add / enable / disable / delete |
+| `my-appointments` | `myAppointments.js` | Patient’s own bookings |
+| `my-reports` | `myReports.js`, `laySummary.js` | Patient’s endorsed reports, plain-language summary, PDF, optional film |
+| `notifications` | `notifications.js` | This user’s notification centre |
 | `?view=report&caseId=` | `reportView.js` | Report popup and sign-off |
 | `?view=sepsis&patientId=` / `?view=notes&patientId=` | `src/lib/chartWindow.js` → `clinical.js` | One patient's Sepsis Monitor / Care Notes in its own window |
 | `?view=patient&patientId=` | `src/lib/chartWindow.js` → `patients.js` | Patient chart window opened from the review page |
@@ -377,6 +383,14 @@ Shared pieces:
 | `POST` | `/api/cases/:id/summarise-findings` | radiologist, admin | Azure re-places boxes for the stored report, keeping manual edits |
 | `POST` | `/api/cases/:id/summarise-diagnosis` | radiologist, admin | Work-list label; no-op until the radiologist has edited the draft |
 | `POST` | `/api/cases/:id/chart-findings` | radiologist, admin | endorsed cases only; ask Azure again for the patient-chart findings (Retry) |
+| `POST` | `/api/cases/:id/lay-summary` | radiologist, admin | write the plain-language summary again for an endorsed report |
+| `POST` | `/api/cases/:id/second-opinion` | radiologist, admin | Second Reader: film and chart only, never CURV’s report |
+| `POST` | `/api/cases/:id/reason` | radiologist, admin | history reasoning from the chart and up to 3 prior endorsed reports |
+| `POST` | `/api/cases/:id/agent` | radiologist, admin | supporting evidence; `notify` emails the referring doctor only after endorse |
+| `GET` | `/api/appointments` | patient | that patient’s own bookings |
+| `GET` | `/api/notifications` | any | own rows; `?page=&limit=` |
+| `POST` | `/api/notifications/read-all` | any | mark own rows read |
+| `POST` | `/api/notifications/:id/read` | any | 404 if the row is not yours |
 | `POST` | `/api/cases/bulk-delete` | admin | |
 | `DELETE` | `/api/cases/:id` | admin | |
 | `GET` | `/api/share/:token` | public | endorsed case for a share link |
@@ -410,6 +424,18 @@ On the dev Mac the API runs under the `com.radassist.nodebackend` LaunchAgent (n
 `backend/utils/aiService.js` posts the image to `POST {AI_BASE_URL}/analyze`. A `.dcm` upload is rendered to PNG before that call. If the file has pixel spacing, that spacing is kept so **Measure** can report centimetres. The middleware can render a DICOM file itself if one is posted directly. It resizes the **whole frame** (no crop) to the CURV preprocessor budget (`max_pixels` 50176, about 224×224). The call matches `CURV-main`: the system text in `training/prompts/prompt_cxr.txt`, then one user turn with the film and the line “Please analyze this chest X-ray image and generate a detailed radiology report following the specified format.” No file path is sent as text. Decoding follows `~/CURV-mlx/generation_config.json` (greedy, repetition penalty 1.05) with up to 1536 tokens, the CURV-main completion length. Patient age, sex, and history stay on the chart. CURV answers with `<findings>`, `<thinking>`, and `<impression>`. The text inside each tag is saved as Findings, Thinking, and Impression without rewording; a reply with no tags is saved as written. Thinking is stored with the draft but hidden on every page and in Word and PDF. No extra prompt or guidance is added on top of the training prompt, so CURV runs as it was trained. The review page shows the original image, not the resized one.
 
 The middleware LaunchAgent (`com.radassist.middleware`) must point at this repo. An older copy elsewhere (for example `~/Desktop/fyp`) carries a different prompt and will silently change the reports.
+
+Paths and CORS are environment variables, with home-directory defaults so the file is not tied to one Mac user:
+
+| Variable | Default |
+| --- | --- |
+| `MODEL_PATH` | `~/CURV-mlx` |
+| `CURV_PROMPT_FILE` | `~/Downloads/CURV-main/training/prompts/prompt_cxr.txt` |
+| `UPLOAD_DIR` | `~/curv_uploads` |
+| `MLX_VLM_SERVER` | `http://localhost:8080/chat/completions` |
+| `ALLOWED_ORIGINS` | `http://localhost:5002`, `http://127.0.0.1:5002`, `http://localhost:5173`, `http://127.0.0.1:5173` |
+
+Methods allowed on the middleware are `GET` and `POST` only. Set the variables when the weights or the prompt file live somewhere else.
 
 ### Azure OpenAI (optional)
 
@@ -488,11 +514,21 @@ Frontend (jsdom via linkedom, no browser):
 npm test
 ```
 
-That runs the suite in `scripts/test-*` (`.mjs` and `.cjs`): sentence tags and the normal/abnormal rules, measurement and the cardiothoracic ratio, the tag edit functions, the report layout and the two downloads, the API side of tags (`test-tag-backend.cjs`), the MIMIC import (`test-mimic-import.cjs`), report unwrap/parse, the review page, automatic box placement, Azure bbox, confidence, export, report popup, diagnosis, patients, new patient, cases, pagination, new-case drop zone, DICOM, audit bulk-delete, users page, share page, analysis job, shell menu.
+`npm test` runs **39** scripts and stops at the first failing file. The current suite passes with 0 failures. It covers sentence tags and the normal/abnormal rules, measurement and the cardiothoracic ratio, the tag edit functions, the report layout and the two downloads, the API side of tags (`test-tag-backend.cjs`), the MIMIC import (`test-mimic-import.cjs`), report unwrap/parse, the review page, automatic box placement, Azure bbox, confidence, export, report popup, diagnosis, patients, new patient, cases, pagination, new-case drop zone, DICOM, audit bulk-delete, users page, share page, analysis job, shell menu, the API and the agent (`test-api.cjs`, `test-agent.cjs`), lay summary, the patient portal, notifications, security, and the login page.
 
 `scripts/test-patient-page.mjs` covers the chart: Azure findings only for endorsed reports, the running / failed / Retry states, hiding findings from technicians, the Care notes section, the Sepsis and Care notes windows (URL, separate windows, window reuse, saves posted back to the chart), and the blocked-pop-up panel.
 
 `scripts/test-review-page.mjs` clicks every control on the review page against a mocked API. That covers one tag per sentence, drag to reorder, add at the end, edit and delete a tag, normal/abnormal, tag and box selection, a normal sentence having no box, Azure being asked for one box per abnormal tag only, the heart-size flow on PA and AP views, a lesion line written into its sentence, hidden Thinking, drawing, moving, resizing and deleting boxes, Endorse, Share, Word, PDF and the finding-films downloads, an older case split once, and read-only roles.
+
+`scripts/test-lay-summary-ui.mjs`, `scripts/test-patient-portal-ui.mjs`, `scripts/test-shell-menu.mjs`, and `scripts/test-login-page.mjs` cover the patient header language toggle, the `A` / `A+` text size, sentence-by-sentence read-aloud, the structured report, role landing pages, and the classroom login buttons.
+
+Production build:
+
+```sh
+npm run build
+```
+
+This completes with no errors. The bundled JavaScript is about 655 kB, above Vite’s 500 kB hint. That hint is not a build failure.
 
 Against a **running** backend:
 
@@ -592,7 +628,7 @@ The DICOM films are for the measurement demo: upload one as a new case (the exis
 | Item | Why |
 | --- | --- |
 | Use `npm run dev` (nodemon) in `backend/` | Avoids “route not found” after adding APIs |
-| Login page demo buttons | `src/components/login.js` still holds the demo passwords for its one-click buttons. Moving them out changes how the demo login works, so it waits for a decision |
+| Login page demo buttons | Left in place for the classroom viva. They show the five accounts and their classroom passwords. Remove or hide that block before any public deployment |
 | Rotate the passwords of any shared Cosmos account | The accounts that were seeded earlier still have the old demo passwords until you run `npm run reset-demo-passwords` with new ones |
 | Do not store JWT in `localStorage` for a real hospital deploy | XSS can steal it; httpOnly cookies are safer |
 | Full DICOM viewer | Uncompressed `.dcm` is rendered to PNG. Compressed transfer syntaxes and a PACS viewer are still out of scope |
@@ -623,8 +659,8 @@ Signing in routes each role straight to the screen where its workflow starts (`s
 ### Patient Portal (`my-appointments`, `my-reports`, `notifications`)
 Patient accounts are strictly read-only (`denyPatient` / `patientReadsOwnOnly` in `backend/middleware/auth.js`):
 - **Global language switcher**: The top header includes a **切換繁體中文 / Switch to English** toggle (`#patient-lang-toggle`) synced across **My appointments**, **My reports**, **Report detail**, and the sidebar.
-- **Accessible plain-language summary**: Endorsed reports generate an English and Traditional Chinese summary (`backend/utils/laySummary.js`) with an `A` / `A+` text-size toggle, status pill (**Needs follow-up** / **Normal**), optional findings/questions/glossary cards, and a warm amber safety callout.
-- **Sentence-queued read-aloud (TTS)**: Supports **Cantonese**, **Putonghua** (`zh-CN`, prioritizing Chrome's Google Putonghua voice), and **UK English**, speaking one sentence per utterance with natural pauses. (Note: browser Web Speech voices vary between Chrome and Safari; Chrome is recommended for demos, and Azure AI Speech is noted as future work.)
+- **Accessible plain-language summary**: Endorsed reports generate an English and Traditional Chinese summary (`backend/utils/laySummary.js`). Older stored summaries still use the four headings. New summaries use findings with a **Needs follow-up** or **Normal** pill, a short explanation, questions for the doctor, when to seek help, and a glossary. The card has an `A` / `A+` text-size toggle. Language is the header button, not a second toggle on the card. The clinician preview on Review still has its own language toggle.
+- **Sentence-queued read-aloud**: On the Chinese summary, **朗讀** is Cantonese (`zh-HK`) and **普通話** is Mandarin (`zh-CN`, 婷婷 or Chrome’s Google 普通话, never the cartoon Eloquence voices and never Sinji). English uses Google UK English when Chrome has it, otherwise Daniel (`en-GB`). Each sentence is its own utterance. Punctuation is a pause and is not spoken as “full stop” or 句號. Use Chrome for the viva. Safari only has the voices installed on the Mac. Azure AI Speech is not connected.
 - **Structured official report & X-ray viewer**: Parses standard radiology headings (`EXAMINATION`, `COMPARISON`, `INDICATION`, `FINDINGS`, `IMPRESSION`) into clean clinical sections with glossary tooltips, plus a **Download PDF** export and an optional **View X-ray** reference modal.
 
 ### Extended clinical decision support & Notification Centre
@@ -637,13 +673,20 @@ Patient accounts are strictly read-only (`denyPatient` / `patientReadsOwnOnly` i
 - `node backend/scripts/group-mimic-history.js [--apply --prune]` — reassigns imported finalized MIMIC cases so demo and kept `PT-MIMIC-*` patients each have 2–3 staggered past reports for longitudinal history testing, and prunes emptied `PT-MIMIC-*` shells.
 - `node backend/scripts/download-test-dcm.js --count 30` — downloads fresh unseen MIMIC-CXR `.dcm` files from PhysioNet using `~/.netrc` into a git-ignored folder (`data/test-dcm-30/`).
 
+### What was last verified
+
+- `npm test`: all 39 scripts, 0 failures.
+- `npm run build`: completes. The JavaScript bundle is about 655 kB (Vite’s size hint only).
+- `python3 -m py_compile middleware.py`: succeeds after the path and CORS change.
+- `node scripts/test-e2e-case.mjs` was not run in that pass: nothing was listening on port 5002, and `backend/.env` had no `SEED_ADMIN_PASSWORD`. Add that variable and start the API before using the live check.
+
 ---
 
 ## Security
 
 - Never commit `.env`, `node_modules`, `uploads`, or `dist`.
 - Seed accounts are for local/demo use only.
-- Helmet is on; CORS is intentionally loose for local Vite ports.
+- Helmet is on. Express and the CURV middleware both allow only the origins in `ALLOWED_ORIGINS` (local Vite and API ports by default). The middleware accepts `GET` and `POST` only.
 - GridFS images under `/api/images/:id` require a valid JWT. A **share link** is the exception: `GET /api/share/:token` and `.../image` are public for that one endorsed case.
 - Technician API responses omit the film, report text, findings, and patient-chart findings.
 - The Sepsis / Care notes windows only accept chart updates posted from the same origin.
