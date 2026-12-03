@@ -180,7 +180,7 @@ function sidebar({ drawer = false } = {}) {
       : "flex w-20 shrink-0 flex-col overflow-y-auto border-r border-gray-400 bg-gray-200 shadow-inner md:w-52",
     "aria-label": "Modules",
   },
-    el("div", { class: `${drawer ? "block" : "hidden md:block"} border-b border-gray-400 bg-gray-300 p-2 text-xs font-bold text-gray-700 shadow-sm` }, "MODULES"),
+    el("div", { class: `${drawer ? "block" : "hidden md:block"} border-b border-gray-400 bg-gray-300 p-2 text-xs font-bold text-gray-700 shadow-sm` }, patientZh ? "功能選單" : "MODULES"),
     el("nav", { class: "flex-1 p-1" },
       ...groups.flatMap((group, indexNo) => [
         indexNo ? el("div", { class: "my-2 border-t border-gray-400" }) : null,
@@ -234,7 +234,7 @@ export function Shell({ onLogout }) {
         menuButton,
         svgIcon("activity", { size: 20, class: "shrink-0" }),
         patientPortal
-          ? el("h1", { class: "truncate text-sm font-bold tracking-wide sm:text-lg" }, "RadAssist · Patient Portal")
+          ? el("h1", { class: "truncate text-sm font-bold tracking-wide sm:text-lg" }, patientZh ? "RadAssist · 病人門戶" : "RadAssist · Patient Portal")
           : el("h1", { class: "truncate text-sm font-bold tracking-wide sm:text-lg" },
             "Clinical Management System ",
             el("span", { class: "hidden lg:inline" }, "· RadAssist")
@@ -244,7 +244,7 @@ export function Shell({ onLogout }) {
           : el("span", { class: "ml-2 hidden rounded border border-[#d9d3bc] bg-white px-2 py-0.5 text-xs font-bold text-stone-800 sm:inline" }, "INPATIENT")
       ),
       el("div", { class: "flex items-center gap-2 text-xs sm:gap-4 sm:pr-2" },
-        el("span", { class: "hidden xl:inline" }, `User: ${user.name || "—"}`),
+        el("span", { class: "hidden xl:inline" }, patientZh ? `使用者：${user.name || "—"}` : `User: ${user.name || "—"}`),
         patientPortal ? null : el("span", { class: "hidden capitalize xl:inline" }, user.role || ""),
         patientPortal ? null : el("span", { class: "hidden xl:inline" }, `Dept: ${deptCode(user)}`),
         patientPortal ? null : el("span", { class: "hidden xl:inline" }, "Workstation: Demo radiology"),
@@ -260,7 +260,9 @@ export function Shell({ onLogout }) {
           id: "notification-bell",
           type: "button",
           class: "relative flex items-center rounded border border-stone-400 bg-white p-1.5 text-stone-800 hover:bg-[#e4dfcc] focus:outline-none focus:ring-2 focus:ring-stone-300",
-          "aria-label": unreadNote > 0 ? `${unreadNote} unread notifications` : "Notifications",
+          "aria-label": patientZh
+            ? (unreadNote > 0 ? `${unreadNote} 則未讀通知` : "通知")
+            : (unreadNote > 0 ? `${unreadNote} unread notifications` : "Notifications"),
           onClick: () => setPage("notifications"),
         },
           svgIcon("bell", { size: 16 }),
@@ -274,9 +276,9 @@ export function Shell({ onLogout }) {
         el("button", {
           type: "button",
           class: "flex items-center gap-1 rounded border border-stone-400 bg-white px-2 py-1 font-semibold text-stone-800 hover:bg-[#e4dfcc] focus:outline-none focus:ring-2 focus:ring-stone-300",
-          "aria-label": "Sign out",
+          "aria-label": patientZh ? "登出" : "Sign out",
           onClick: onLogout,
-        }, svgIcon("log-out", { size: 13 }), el("span", { class: "hidden sm:inline" }, "Sign out"))
+        }, svgIcon("log-out", { size: 13 }), el("span", { class: "hidden sm:inline" }, patientZh ? "登出" : "Sign out"))
       )
     ),
     el("div", { class: "relative flex min-h-0 flex-1 overflow-hidden" },
@@ -285,7 +287,7 @@ export function Shell({ onLogout }) {
       el("main", { class: `min-w-0 flex-1 ${pinned ? "flex min-h-0 flex-col overflow-hidden" : "overflow-auto"} bg-gray-100 p-2 shadow-inner` }, main)
     ),
     el("footer", { class: "flex justify-between gap-2 border-t border-gray-400 bg-gray-300 p-1 px-2 text-[10px] text-gray-600 sm:px-4 sm:text-xs" },
-      el("span", {}, "Inpatient and X-ray simulator · demonstration data only"),
+      el("span", {}, patientZh ? "住院及X光模擬系統 · 僅供示範資料" : "Inpatient and X-ray simulator · demonstration data only"),
       el("span", {}, new Date().toLocaleString())
     )
   );

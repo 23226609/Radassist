@@ -19,6 +19,22 @@ const STATUS_DOT = {
   completed: "bg-emerald-500",
 };
 
+const STATUS_LABEL_ZH = {
+  booked: "已預約",
+  "checked in": "已報到",
+  completed: "已完成",
+};
+
+function examTitle(view, zh) {
+  if (!zh) return reportTitle(view);
+  const v = String(view || "").trim();
+  if (v === "PA") return "胸部 X 光（正位 PA）";
+  if (v === "AP") return "胸部 X 光（前後位 AP）";
+  if (v === "AP supine") return "胸部 X 光（仰臥位 AP）";
+  if (v === "Lateral") return "胸部 X 光（側位）";
+  return "胸部 X 光";
+}
+
 export function renderMyAppointmentsPage({ target }) {
   let rows = [];
   let loading = true;
@@ -87,11 +103,11 @@ export function renderMyAppointmentsPage({ target }) {
                 el("tr", { class: "transition-colors hover:bg-slate-50/70", dataset: { status: a.status } },
                   el("td", { class: "whitespace-nowrap px-5 py-4 font-semibold tabular-nums text-slate-900" }, a.date),
                   el("td", { class: "whitespace-nowrap px-5 py-4 tabular-nums text-slate-600" }, a.time),
-                  el("td", { class: "px-5 py-4 font-medium text-slate-800" }, reportTitle(a.view)),
+                  el("td", { class: "px-5 py-4 font-medium text-slate-800" }, examTitle(a.view, zh)),
                   el("td", { class: "whitespace-nowrap px-5 py-4" },
-                    el("span", { class: `inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold capitalize ring-1 ring-inset ${STATUS_STYLE[a.status] || "bg-slate-100 text-slate-700 ring-slate-200"}` },
+                    el("span", { class: `inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold ${zh ? "" : "capitalize "}ring-1 ring-inset ${STATUS_STYLE[a.status] || "bg-slate-100 text-slate-700 ring-slate-200"}` },
                       el("span", { class: `h-1.5 w-1.5 rounded-full ${STATUS_DOT[a.status] || "bg-slate-400"}`, "aria-hidden": "true" }),
-                      a.status))
+                      zh ? (STATUS_LABEL_ZH[a.status] || a.status) : a.status))
                 ))))))
         : null,
       !loading && !error && rows.length

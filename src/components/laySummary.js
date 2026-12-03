@@ -675,7 +675,10 @@ function structuredReportBody(raw, glossary) {
 
 /** The endorsed report card. Text only: nothing in it can be edited. Named by its date, not its case ID. */
 export function endorsedReportCard(caseData, { lang = "english", labels } = {}) {
-  const by = caseData?.finalizedByName ? `endorsed by ${caseData.finalizedByName}` : "";
+  const zh = lang === "traditionalChinese";
+  const by = caseData?.finalizedByName
+    ? (zh ? `由 ${caseData.finalizedByName} 簽發` : `endorsed by ${caseData.finalizedByName}`)
+    : "";
   const line = [reportDate(caseData), by].filter(Boolean).join(" · ");
   const ui = labels || UI[lang] || UI.english;
   const glossary = caseData?.laySummary?.[lang]?.glossary;

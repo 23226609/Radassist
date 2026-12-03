@@ -42,7 +42,9 @@ Before deploying outside a local classroom environment:
    - `VITE_DEMO_MODE=false` hides the classroom quick-login credentials panel and pre-filled password.
    - `VITE_AUTH_COOKIE_ONLY=true` relies exclusively on the backend's `HttpOnly; SameSite=Lax` cookie instead of storing JWTs in `localStorage`.
 2. **Backend environment (`backend/.env`)**:
-   - `NODE_ENV=production` (enables `Secure` flag on auth cookies, hides 500 stack traces/raw messages, uses `combined` request logs).
+   - `NODE_ENV=production` (enables `Secure` flag on auth cookies, enables `trust proxy = 1` for reverse proxies, hides 500 stack traces/raw messages, uses `combined` request logs).
+   - `TRUST_PROXY`: defaults to `1` in production; set to the proxy hop count (e.g. `2` behind Cloudflare + Nginx) so login rate limiting tracks real client IPs.
+   - `SERVE_FRONTEND=true` (optional): lets Express serve the built Vite `dist/` SPA alongside `/api` on one same-origin host (zero CORS configuration needed, `HttpOnly` cookie works out of the box).
    - `JWT_SECRET`: generate a random ≥48-byte hex secret (`node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"`). The server refuses to start with a short or placeholder secret.
    - `ALLOWED_ORIGINS`: set to your exact HTTPS frontend origin(s), comma-separated.
    - `MIDDLEWARE_SECRET`: set the same random secret on both the backend and `middleware.py` so `/analyze` rejects unauthenticated calls.

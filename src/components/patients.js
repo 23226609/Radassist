@@ -823,7 +823,12 @@ export async function renderPatientPage({ target, patientId: givenId = "", embed
                 );
               })(),
                 el("section", { class: "flex min-h-[6rem] flex-1 flex-col overflow-hidden rounded border border-gray-200 bg-white p-3" },
-                  el("h2", { class: "shrink-0 text-sm font-bold text-slate-900" }, "Clinical history"),
+                  el("div", { class: "flex shrink-0 flex-wrap items-baseline justify-between gap-2" },
+                    el("h2", { class: "text-sm font-bold text-slate-900" }, "Clinical history"),
+                    endorsed.length > 0 && el("span", { class: "text-[11px] text-slate-500" },
+                      `AI history also includes the latest ${Math.min(endorsed.length, 3)} endorsed ${endorsed.length === 1 ? "report" : "reports"}.`
+                    )
+                  ),
                   edit
                     ? el("textarea", {
                         id: "patient-history",

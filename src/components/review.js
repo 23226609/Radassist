@@ -511,6 +511,16 @@ export async function renderReviewPage({ target }) {
   let remarksDraft = "";
   let remarksDirty = false;
   let reportDirty = false;
+
+  // Warn the radiologist before closing/reloading the browser tab with unsaved draft edits.
+  try {
+    window.addEventListener("beforeunload", (e) => {
+      if (!leaving && (tagsDirty || remarksDirty || boxesDirty || measuresDirty || reportDirty)) {
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    }, { signal });
+  } catch { /* linkedom */ }
   // Counts local edits, so a save that finishes after the radiologist typed
   // again does not overwrite what they typed.
   let editSeq = 0;
@@ -2214,7 +2224,8 @@ export async function renderReviewPage({ target }) {
 
         el("section", { class: `flex min-h-0 flex-col gap-3${soOpen ? " lg:overflow-y-auto" : ""}` },
           el("div", { class: `flex min-h-0 flex-1 flex-col${soOpen ? " lg:min-h-[26rem]" : ""}` },
-            edit && el("div", { class: "mb-2 flex justify-end" },
+            edit && el("div", { class: "mb-2 flex items-center justify-end gap-2" },
+              unsavedDraft && el("span", { id: "unsaved-draft-badge", class: "rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-semibold text-amber-900" }, "Unsaved changes"),
               el("button", {
                 id: "save-draft",
                 class: `${btn} bg-slate-900 px-3.5 py-2 text-sm text-white shadow-sm hover:bg-slate-700 ${unsavedDraft ? "ring-2 ring-slate-400 ring-offset-1" : ""}`,

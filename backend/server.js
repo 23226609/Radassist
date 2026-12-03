@@ -22,19 +22,46 @@ const statsRoutes = require('./routes/stats');
 
 const app = express();
 
+// Trust the first reverse proxy in production (Azure App Service, Nginx, Cloudflare, Render)
+// so req.ip (rate limiting) and req.secure (Secure cookies) reflect the real client request.
+const trustProxyRaw = process.env.TRUST_PROXY;
+if (trustProxyRaw !== undefined && String(trustProxyRaw).trim() !== '') {
+  const num = Number(trustProxyRaw);
+  app.set(
+    'trust proxy',
+    Number.isFinite(num) ? num : trustProxyRaw === 'true' ? 1 : trustProxyRaw === 'false' ? false : trustProxyRaw
+  );
+} else if (process.env.NODE_ENV === 'production') {
+  app.set('trust proxy', 1);
+}
+
 // ---------------------------------------------------------------------------
 // Middleware
 // ---------------------------------------------------------------------------
 
-// Authenticated JSON must not be cached. Express ETag + browser If-None-Match
+// Authenticated API JSON must not be cached. Express ETag + browser If-None-Match
 // was returning 304 with an empty body, which the SPA treated as missing data.
 app.set('etag', false);
-app.use((req, res, next) => {
+app.use('/api', (req, res, next) => {
   res.set('Cache-Control', 'no-store');
   next();
 });
 
-app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
+app.use(helmet({
+  crossOriginResourcePolicy: { policy: 'cross-origin' },
+  contentSecurityPolicy: {
+    directives: {
+      defaultSrc: ["'self'"],
+      scriptSrc: ["'self'"],
+      styleSrc: ["'self'", "'unsafe-inline'"],
+      imgSrc: ["'self'", 'data:', 'blob:'],
+      fontSrc: ["'self'", 'data:'],
+      connectSrc: ["'self'"],
+      frameSrc: ["'self'", 'blob:'],
+      objectSrc: ["'none'"],
+    },
+  },
+}));
 
 // CORS: only the origins in ALLOWED_ORIGINS (local dev servers by default).
 app.use(corsMiddleware());
@@ -96,6 +123,31 @@ app.use('/api/audit-logs', auditRoutes);
 app.use('/api/stats', statsRoutes);
 app.use('/api/appointments', require('./routes/appointments'));
 app.use('/api/notifications', require('./routes/notifications'));
+
+// Optional single-service production mode: set SERVE_FRONTEND=true after running
+// `npm run build` so Express serves the built Vite SPA alongside /api on one origin.
+if (process.env.SERVE_FRONTEND === 'true') {
+  const fs = require('fs');
+  const distDir = path.resolve(__dirname, '..', 'dist');
+  const indexHtml = path.join(distDir, 'index.html');
+  if (fs.existsSync(indexHtml)) {
+    app.use('/assets', express.static(path.join(distDir, 'assets'), {
+      immutable: true,
+      maxAge: '365d',
+    }));
+    app.use(express.static(distDir, {
+      index: false,
+      setHeaders: (res) => res.set('Cache-Control', 'no-cache'),
+    }));
+    app.get('*', (req, res, next) => {
+      if (req.path === '/api' || req.path.startsWith('/api/')) return next();
+      res.set('Cache-Control', 'no-cache');
+      return res.sendFile(indexHtml);
+    });
+  } else {
+    console.warn(`[server] SERVE_FRONTEND=true but ${indexHtml} was not found. Run \`npm run build\` first.`);
+  }
+}
 
 // 404
 app.use('*', (req, res, next) => next(ApiError.notFound(`Route ${req.originalUrl} not found`)));
