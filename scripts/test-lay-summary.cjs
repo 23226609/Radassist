@@ -365,7 +365,7 @@ const settings = {
   await mkCase('CASE-P1-DRAFT', { status: 'pending_approve' });
   await mkCase('CASE-P2-FINAL', { patientId: 'PT-2', patientName: 'Other Person', firstName: 'Other', lastName: 'Person', status: 'finalized', finalizedAt: new Date() });
   const P = () => ({ token: tokens.patient });
-  const allowedKeys = ['caseId', 'patientId', 'patientName', 'firstName', 'middleName', 'lastName', 'age', 'sex', 'status', 'view', 'examinedAt', 'finalizedAt', 'finalizedByName', 'reportText', 'laySummary', 'laySummaryState', 'imageId', 'imageUrl', 'filmHighlights'];
+  const allowedKeys = ['caseId', 'patientId', 'patientName', 'firstName', 'middleName', 'lastName', 'age', 'sex', 'status', 'view', 'examinedAt', 'finalizedAt', 'finalizedByName', 'reportText', 'laySummary', 'laySummaryState', 'imageId', 'imageUrl'];
 
   await test('"patient" is the fifth role, a patient account needs a patient ID, and login returns it', async () => {
     assert.deepStrictEqual(backend('utils/roles').ROLES, ['technician', 'radiologist', 'doctor', 'admin', 'patient']);
@@ -401,7 +401,7 @@ const settings = {
     assert.deepStrictEqual(ids(other), ['CASE-P2-FINAL']);
   });
 
-  await test('a patient opens their own endorsed case: the report, lay summary and film highlights, and nothing else', async () => {
+  await test('a patient opens their own endorsed case: the report, lay summary and clean film, and nothing else', async () => {
     const res = await api('GET', '/api/cases/CASE-P1-FINAL', P());
     assert.strictEqual(res.status, 200);
     const c = res.body.case;
@@ -412,9 +412,7 @@ const settings = {
     assert.strictEqual(c.laySummary.traditionalChinese.found, 'b');
     assert.strictEqual(c.imageId, IMAGE_ID);
     assert.strictEqual(c.imageUrl, `/api/images/${IMAGE_ID}`);
-    assert.ok(Array.isArray(c.filmHighlights));
-    assert.deepStrictEqual(c.filmHighlights[0].bbox, [1, 2, 3, 4]);
-    assert.ok(!('source' in (c.filmHighlights[0] || {})));
+    assert.strictEqual(c.filmHighlights, undefined, 'patient API omits radiologist bounding boxes');
     for (const secret of ['ZEBRA-DIAGNOSIS', 'AGENT-EVIDENCE-MARKER', 'HISTORY-MARKER', 'CURV-DRAFT-MARKER', 'SOURCE-REPORT-MARKER', 'tok-secret-CASE-P1-FINAL']) {
       assert.ok(!JSON.stringify(res.body).includes(secret), `${secret} reached the patient`);
     }

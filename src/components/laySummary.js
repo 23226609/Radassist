@@ -695,16 +695,3 @@ export function patientReportView({ caseData, lang, onLang, onRefresh, onRewrite
     endorsedReportCard(caseData, { lang })
   );
 }
-
-export function plainLabelForHighlight(highlight, glossary, lang) {
-  const raw = String(highlight?.label || "").trim();
-  if (!raw) return lang === "traditionalChinese" ? "報告提及的範圍" : "Area mentioned in summary";
-  const terms = Array.isArray(glossary) ? glossary : [];
-  for (const g of terms) {
-    const term = String(g?.term || "").trim();
-    if (term && raw.toLowerCase().includes(term.toLowerCase()) && g.definition) {
-      return String(g.definition).trim().slice(0, 80);
-    }
-  }
-  return raw.slice(0, 80);
-}

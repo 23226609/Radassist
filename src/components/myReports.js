@@ -13,7 +13,7 @@ import { state, setPage, setState } from "../state.js";
 import { api } from "../api.js";
 import { emptyState } from "../lib/ui.js";
 import { svgIcon } from "./icons.js";
-import { patientReportView, plainLabelForHighlight } from "./laySummary.js";
+import { patientReportView } from "./laySummary.js";
 import { reportChoiceList, reportDate, examLabel, sortReports } from "./patientReportNav.js";
 import { downloadPatientReportPdf } from "../lib/patientReportPdf.js";
 
@@ -25,7 +25,6 @@ const XRAY_UI = {
   english: {
     view: "View X-ray",
     close: "Close",
-    highlight: "Highlight areas mentioned in summary",
     note: "X-ray images can look complex; this view is for reference only and should be interpreted by your doctor.",
     loading: "Loading X-ray…",
     missing: "This report has no X-ray image on file.",
@@ -34,7 +33,6 @@ const XRAY_UI = {
   traditionalChinese: {
     view: "查看X光片",
     close: "關閉",
-    highlight: "標示摘要提及的範圍",
     note: "X光片看起來可能較複雜；此畫面僅供參考，應由醫生解讀。",
     loading: "正在載入X光片…",
     missing: "此報告沒有X光片。",
@@ -52,7 +50,6 @@ export function renderMyReportsPage({ target, signal } = {}) {
   let pdfBusy = false;
   let pdfError = "";
   let xrayOpen = false;
-  let xrayHighlight = false;
   let xrayUrl = "";
   let xrayError = "";
   let xrayLoading = false;
@@ -121,7 +118,6 @@ export function renderMyReportsPage({ target, signal } = {}) {
     const ui = XRAY_UI[lang] || XRAY_UI.english;
     xrayOpen = true;
     xrayError = "";
-    xrayHighlight = false;
     if (!current.imageId) {
       xrayError = ui.missing;
       paint();
@@ -147,7 +143,6 @@ export function renderMyReportsPage({ target, signal } = {}) {
 
   function closeXray() {
     xrayOpen = false;
-    xrayHighlight = false;
     paint();
   }
 
@@ -158,10 +153,8 @@ export function renderMyReportsPage({ target, signal } = {}) {
     return cases.length === 1 && !state.patientBrowse ? cases[0] : null;
   }
 
-  function xrayModal(current) {
+  function xrayModal() {
     const ui = XRAY_UI[lang] || XRAY_UI.english;
-    const glossary = current?.laySummary?.[lang]?.glossary;
-    const highlights = Array.isArray(current.filmHighlights) ? current.filmHighlights : [];
     return el("div", {
       id: "xray-modal",
       class: "fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 sm:p-6",
@@ -189,42 +182,14 @@ export function renderMyReportsPage({ target, signal } = {}) {
             : null,
           xrayUrl
             ? el("div", { class: "mx-auto w-fit max-w-full" },
-              el("div", { class: "relative inline-block max-w-full" },
-                el("img", {
-                  id: "xray-modal-image",
-                  src: xrayUrl,
-                  alt: "Chest X-ray",
-                  class: "block max-h-[60vh] w-auto max-w-full rounded border border-slate-200 bg-black object-contain",
-                }),
-                xrayHighlight
-                  ? el("div", { id: "xray-highlight-layer", class: "pointer-events-none absolute inset-0" },
-                    ...highlights
-                      .filter((h) => Array.isArray(h?.bbox) && h.bbox.length === 4)
-                      .map((h, i) => {
-                      const [l, t, w, ht] = h.bbox;
-                      return el("div", {
-                        class: "absolute rounded border-2 border-amber-400 bg-amber-300/20",
-                        style: { left: `${l}%`, top: `${t}%`, width: `${w}%`, height: `${ht}%` },
-                      },
-                        el("span", {
-                          class: "absolute left-0 top-0 max-w-[12rem] truncate rounded-br bg-amber-500/90 px-1.5 py-0.5 text-[10px] font-semibold text-white",
-                        }, plainLabelForHighlight(h, glossary, lang) || String(i + 1))
-                      );
-                    })
-                  )
-                  : null
-              )
+              el("img", {
+                id: "xray-modal-image",
+                src: xrayUrl,
+                alt: "Chest X-ray",
+                class: "block max-h-[60vh] w-auto max-w-full rounded border border-slate-200 bg-black object-contain",
+              })
             )
             : null,
-          el("label", { class: "mt-4 flex cursor-pointer items-center gap-2 text-sm text-slate-700" },
-            el("input", {
-              id: "xray-highlight-toggle",
-              type: "checkbox",
-              checked: xrayHighlight,
-              onChange: (e) => { xrayHighlight = Boolean(e.target.checked); paint(); },
-            }),
-            ui.highlight
-          ),
           el("p", { id: "xray-modal-note", class: "mt-3 text-xs leading-relaxed text-slate-500" }, ui.note)
         )
       )
