@@ -532,8 +532,10 @@ function buildApp() {
 
       await test('the prompt is filled from the database and never includes this case\'s own report', async () => {
         const sent = azureCalls[azureCalls.length - 1];
-        const prompt = sent.messages[0].content;
-        assert.ok(prompt.startsWith('You are a clinical reasoning assistant. Use ONLY the patient history below.'));
+        const system = sent.messages[0].content;
+        const prompt = sent.messages[1].content;
+        assert.ok(system.startsWith('You are a clinical reasoning assistant. Use ONLY the patient history'));
+        assert.ok(!/Smoker for 30 years|Salbutamol/.test(system), 'untrusted patient data stays out of the system prompt');
         assert.match(prompt, /Smoker for 30 years\./);
         assert.match(prompt, /Cough and fever for three days/);
         assert.match(prompt, /Medications: Salbutamol inhaler/);
@@ -549,7 +551,7 @@ function buildApp() {
         azureReply = { summary: 'History is thin.', differentials: [], questions_for_doctor: [] };
         const res = await api('POST', '/api/cases/CASE-API-R2/reason', { token: tokens.admin });
         assert.strictEqual(res.status, 200, JSON.stringify(res.body));
-        const prompt = azureCalls[azureCalls.length - 1].messages[0].content;
+        const prompt = azureCalls[azureCalls.length - 1].messages[1].content;
         assert.match(prompt, /Patient history:\nNot recorded\nMedications: Not recorded\nLab results: Not recorded\nPrior reports: Not recorded/);
       });
 
@@ -698,27 +700,31 @@ function buildApp() {
 
       await test('the prompt is the exact second-opinion prompt, with the film attached', async () => {
         const sent = lastSecond();
-        const prompt = sent.messages[0].content;
-        assert.ok(prompt.startsWith("You are an independent second-opinion AI for a chest X-ray case. You have NOT seen any other AI's report for this case. Do not invent symptoms, tests, or diagnoses that are not in the inputs. Use the actual lab values given — if CRP is elevated, do NOT say inflammatory markers are normal.\n\nImage: [the chest X-ray image]\nPatient history: "));
-        assert.match(prompt, /Return JSON only, and keep the whole output under 120 words:/);
-        assert.match(prompt, /"summary": "At most 2 sentences\. What the image and history together suggest\. Do not repeat the diagnosis here\."/);
-        assert.match(prompt, /"diagnosis": "One line only\./);
-        assert.match(prompt, /\["one short phrase only"\], "against": \["one short phrase only"\]/);
-        assert.match(prompt, /"suggested_next_step": "At most 2 sentences\. What the radiologist should do next\."/);
-        assert.match(prompt, /Rules: at most 3 differentials\. Each supporting \/ against entry is one short phrase, not a sentence\./);
-        assert.match(prompt, /Sepsis screen: .* — this is a frontend-calculated screening score, not a diagnosis\. Use it only as one signal\./);
-        assert.ok(prompt.endsWith("Never state a diagnosis as certain. Never invent a finding that is not in the image or history."));
-        assert.ok(!/\{(history|medicines|labResults|priorReports|observations|sepsisScreen)\}/.test(prompt), 'no placeholder is left');
+        const system = sent.messages[0].content;
         const user = sent.messages[1].content;
         assert.ok(Array.isArray(user));
+        const userText = user.find((p) => p.type === 'text')?.text || '';
+        assert.ok(system.startsWith("You are an independent second-opinion AI for a chest X-ray case. You have NOT seen any other AI's report for this case."));
+        assert.ok(!/Ex-smoker|Tiotropium/.test(system), 'untrusted patient data stays out of the system prompt');
+        assert.match(system, /Return JSON only, and keep the whole output under 120 words:/);
+        assert.match(system, /"summary": "At most 2 sentences\. What the image and history together suggest\. Do not repeat the diagnosis here\."/);
+        assert.match(system, /"diagnosis": "One line only\./);
+        assert.match(system, /\["one short phrase only"\], "against": \["one short phrase only"\]/);
+        assert.match(system, /"suggested_next_step": "At most 2 sentences\. What the radiologist should do next\."/);
+        assert.match(system, /Rules: at most 3 differentials\. Each supporting \/ against entry is one short phrase, not a sentence\./);
+        assert.ok(system.endsWith("Never state a diagnosis as certain. Never invent a finding that is not in the image or history."));
+        assert.match(userText, /Sepsis screen: .* — this is a frontend-calculated screening score, not a diagnosis\. Use it only as one signal\./);
+        assert.ok(!/\{(history|medicines|labResults|priorReports|observations|sepsisScreen)\}/.test(userText), 'no placeholder is left');
         const image = user.find((p) => p.type === 'image_url');
         assert.ok(image.image_url.url.startsWith('data:image/png;base64,'), 'the film itself is sent');
         assert.strictEqual(Buffer.from(image.image_url.url.split(',')[1], 'base64').length > 0, true);
         assert.deepStrictEqual(sent.response_format, { type: 'json_object' });
       });
 
+      const secondUserText = () => lastSecond().messages[1].content.find((p) => p.type === 'text')?.text || '';
+
       await test('it is given the chart: history, medicines, labs, the 3 newest prior reports and the latest observations with times', async () => {
-        const prompt = lastSecond().messages[0].content;
+        const prompt = secondUserText();
         assert.match(prompt, /Patient history: Ex-smoker with COPD\.\nCough and fever for three days/);
         assert.match(prompt, /Medications: Tiotropium; amoxicillin/);
         assert.match(prompt, /Lab results: WBC 16\.2; CRP 120 mg\/L/);
@@ -748,13 +754,13 @@ function buildApp() {
 
       await test('the sepsis screen is passed on as one signal, and a hostile one is cleaned', async () => {
         await secondAs('CASE-API-S1', 'radiologist', { level: 'urgent', score: 52.4, reasons: ['Respiratory rate ≥25 breaths/min', 'SpO₂ ≤91%'] });
-        assert.match(lastSecond().messages[0].content, /Sepsis screen: Urgent review, teaching score 52% \(Respiratory rate ≥25 breaths\/min; SpO₂ ≤91%\) — this is a frontend-calculated/);
+        assert.match(secondUserText(), /Sepsis screen: Urgent review, teaching score 52% \(Respiratory rate ≥25 breaths\/min; SpO₂ ≤91%\) — this is a frontend-calculated/);
         for (const bad of [undefined, null, 'urgent', 7, { level: 'definitely sepsis' }, { level: ['urgent'] }, { score: 90 }]) {
           await secondAs('CASE-API-S1', 'radiologist', bad);
-          assert.match(lastSecond().messages[0].content, /Sepsis screen: Not available — this is a frontend/, JSON.stringify(bad));
+          assert.match(secondUserText(), /Sepsis screen: Not available — this is a frontend/, JSON.stringify(bad));
         }
         await secondAs('CASE-API-S1', 'radiologist', { level: 'abnormal', score: 999, reasons: ['x'.repeat(500), ...Array(20).fill('r')] });
-        const line = lastSecond().messages[0].content.match(/Sepsis screen: (.*?) — this is/)[1];
+        const line = secondUserText().match(/Sepsis screen: (.*?) — this is/)[1];
         assert.ok(line.startsWith('Abnormal observations — review (') && !/teaching score/.test(line), 'a score outside 0-100 is dropped');
         assert.ok(line.length < 260, `reasons are clamped (${line.length})`);
       });
@@ -763,7 +769,7 @@ function buildApp() {
         await Case.create({ caseId: 'CASE-API-S6', patientId: 'PT-API-NOPE', status: 'pending_approve', analysisState: 'done', imageId: filmId,
           findingTags: [{ key: 't1', text: 'Opacity.', abnormal: true }] });
         assert.strictEqual((await secondAs('CASE-API-S6')).status, 200);
-        assert.match(lastSecond().messages[0].content,
+        assert.match(secondUserText(),
           /Patient history: Not recorded\nMedications: Not recorded\nLab results: Not recorded\nPrior reports: Not recorded\nObservations: Not recorded\nSepsis screen: Not available/);
       });
 
@@ -772,7 +778,7 @@ function buildApp() {
         await Case.create({ caseId: 'CASE-API-S7', patientId: 'PT-API-S2', status: 'pending_approve', analysisState: 'done', imageId: filmId,
           findingTags: [{ key: 't1', text: 'x', abnormal: true }] });
         assert.strictEqual((await secondAs('CASE-API-S7')).status, 200);
-        const prompt = lastSecond().messages[0].content;
+        const prompt = secondUserText();
         assert.ok(prompt.includes('Pain {medicines} and $& here'));
         assert.strictEqual(prompt.split('Aspirin').length - 1, 1);
       });

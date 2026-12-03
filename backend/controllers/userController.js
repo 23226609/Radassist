@@ -9,7 +9,7 @@ const addAuditLog = require('../utils/auditLogger');
 const Patient = require('../models/Patient');
 const { ROLES } = require('../utils/roles');
 
-const EMAIL_RE = /^[\w-.]+@([\w-]+\.)+[\w-]{2,4}$/;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
 function temporaryPassword() {
   return crypto.randomBytes(9).toString('base64url');
@@ -26,8 +26,11 @@ async function uniqueUsername(email) {
   return username;
 }
 
+const asString = (v) => (typeof v === 'string' ? v.trim() : '');
+
 exports.listUsers = catchAsync(async (req, res) => {
-  const { role, q } = req.query;
+  const role = asString(req.query.role);
+  const q = asString(req.query.q);
   const filter = {};
   if (role) filter.role = role;
   if (q) {
@@ -39,7 +42,7 @@ exports.listUsers = catchAsync(async (req, res) => {
   const docs = await User.find(filter).lean();
   docs.sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
   res.json({ success: true, users: docs.map((u) => {
-    const { password, ...safe } = u;
+    const { password, __v, ...safe } = u;
     return safe;
   }) });
 });
@@ -67,7 +70,7 @@ exports.createUser = catchAsync(async (req, res, next) => {
   }
   const password = temporaryPassword();
   const username = await uniqueUsername(cleanEmail);
-  const userId = `${role.toUpperCase()}-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+  const userId = `${role.toUpperCase()}-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
   const department = role === 'doctor' ? 'Medicine' : role === 'admin' ? 'IT' : role === 'patient' ? 'Patient' : 'Radiology';
   try {
     const user = await User.create({
@@ -87,7 +90,15 @@ exports.createUser = catchAsync(async (req, res, next) => {
       user: user.toSafeJSON(),
     });
   } catch (err) {
-    if (err.code === 11000) return next(ApiError.badRequest('That email is already used.'));
+    if (err.code === 11000) {
+      const key = Object.keys(err.keyPattern || err.keyValue || {})[0];
+      const msg = key === 'email'
+        ? 'That email is already used.'
+        : key === 'username'
+          ? 'That username is already taken.'
+          : 'A user with those details already exists.';
+      return next(ApiError.badRequest(msg));
+    }
     next(err);
   }
 });

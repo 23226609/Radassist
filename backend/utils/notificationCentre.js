@@ -175,15 +175,17 @@ async function onEndorsed(caseId) {
 
 async function onUrgent(caseId) {
   const users = await activeUsers({ role: { $in: CLINICAL_ROLES } });
-  for (const user of users) {
-    await addNote({
+  // Run in bounded batches so a slow email server does not block all recipients sequentially.
+  const BATCH = 5;
+  for (let i = 0; i < users.length; i += BATCH) {
+    await Promise.allSettled(users.slice(i, i + BATCH).map((user) => addNote({
       userId: user.userId,
       role: user.role,
       eventType: 'urgent',
       caseId,
       urgent: true,
       emailNow: true,
-    });
+    })));
   }
 }
 
@@ -300,9 +302,15 @@ async function markRead(user, id) {
     return row;
   }
   const day = hkDay(row.createdAt);
-  const same = await Notification.find({ userId: user.userId, eventType: row.eventType, urgent: { $ne: true } });
+  const around = new Date(row.createdAt).getTime();
+  const same = await Notification.find({
+    userId: user.userId,
+    eventType: row.eventType,
+    urgent: { $ne: true },
+    createdAt: { $gte: new Date(around - 24 * 3600 * 1000), $lte: new Date(around + 24 * 3600 * 1000) },
+  }).select('_id createdAt').lean();
   const ids = same.filter((item) => hkDay(item.createdAt) === day).map((item) => item._id);
-  await Notification.updateMany({ _id: { $in: ids } }, { $set: { read: true } });
+  if (ids.length) await Notification.updateMany({ _id: { $in: ids } }, { $set: { read: true } });
   return row;
 }
 
@@ -324,7 +332,11 @@ async function sendDigest(user, now) {
     await User.updateOne({ userId: user.userId }, { $set: { lastDigestAt: now } });
     return { userId: user.userId, sent: false };
   }
-  if (!user.email || !emailConfigured()) return { userId: user.userId, sent: false };
+  if (!user.email) {
+    await User.updateOne({ userId: user.userId }, { $set: { lastDigestAt: now } });
+    return { userId: user.userId, sent: false };
+  }
+  if (!emailConfigured()) return { userId: user.userId, sent: false };
   const lines = items.map((item) => lineFor(item.eventType, item.caseId));
   const text = emailBody(lines);
   await sendPlainEmail({ to: user.email, subject: 'RadAssist: daily digest', text });
@@ -344,19 +356,30 @@ async function runDueDigests(now = new Date()) {
     const slotAt = hkSlot(now, hour, minute);
     if (now < slotAt) continue;
     if (user.lastDigestAt && new Date(user.lastDigestAt) >= slotAt) continue;
-    results.push(await sendDigest(user, now));
+    try {
+      results.push(await sendDigest(user, now));
+    } catch (err) {
+      console.error(`[notifications] digest failed for ${user.userId}:`, err.message);
+      results.push({ userId: user.userId, sent: false, error: err.message });
+    }
   }
   return results;
 }
 
 let timer = null;
+let digestRunning = false;
 function startDigestScheduler() {
-  if (timer || process.env.NODE_ENV === 'test') return;
+  if (timer || process.env.NODE_ENV === 'test') return timer;
   const tick = () => {
-    runDueDigests().catch((err) => console.error('[notifications] digest check failed:', err.message));
+    if (digestRunning) return;
+    digestRunning = true;
+    runDueDigests()
+      .catch((err) => console.error('[notifications] digest check failed:', err.message))
+      .finally(() => { digestRunning = false; });
   };
   timer = setInterval(tick, 60 * 1000);
   if (timer.unref) timer.unref();
+  return timer;
 }
 
 module.exports = {

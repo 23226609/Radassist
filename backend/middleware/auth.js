@@ -9,14 +9,16 @@ const { normalizeRole, isPatient } = require('../utils/roles');
 const authenticate = async (req, res, next) => {
   try {
     let token;
-    if (req.headers.authorization && req.headers.authorization.startsWith('Bearer')) {
-      token = req.headers.authorization.split(' ')[1];
+    const authHeader = String(req.headers.authorization || '');
+    const bearerMatch = /^Bearer\s+(\S+)$/i.exec(authHeader);
+    if (bearerMatch) {
+      token = bearerMatch[1];
     }
     if (!token) {
       return next(ApiError.unauthorized('Please log in to continue.'));
     }
 
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    const decoded = jwt.verify(token, process.env.JWT_SECRET, { algorithms: ['HS256'] });
     const user = await User.findOne({ userId: decoded.userId });
     if (!user) {
       return next(ApiError.unauthorized('Session expired. Please log in again.'));
@@ -30,7 +32,7 @@ const authenticate = async (req, res, next) => {
     if (err.name === 'TokenExpiredError') {
       return next(ApiError.unauthorized('Session expired. Please log in again.'));
     }
-    if (err.name === 'JsonWebTokenError') {
+    if (err.name === 'JsonWebTokenError' || err.name === 'NotBeforeError') {
       return next(ApiError.unauthorized('Invalid session. Please log in again.'));
     }
     next(err);
@@ -56,8 +58,9 @@ const denyPatient = (req, res, next) => {
 
 const patientReadsOwnOnly = (req, res, next) => {
   if (!isPatient(req.user)) return next();
-  const readsList = req.method === 'GET' && req.path === '/';
-  const readsOne = req.method === 'GET' && /^\/[^/]+$/.test(req.path) && req.path !== '/availability';
+  const pathLower = String(req.path || '').toLowerCase();
+  const readsList = req.method === 'GET' && pathLower === '/';
+  const readsOne = req.method === 'GET' && /^\/[^/]+$/.test(pathLower) && pathLower !== '/availability';
   if (readsList || readsOne) return next();
   return next(ApiError.forbidden('Patient accounts can only read their own reports.'));
 };

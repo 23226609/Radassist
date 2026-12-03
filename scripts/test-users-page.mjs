@@ -68,9 +68,11 @@ window.confirm = () => true;
 [...root.querySelectorAll("button")].find((b) => b.textContent.trim() === "Disable").click();
 await new Promise((r) => setTimeout(r, 0));
 
-test("disable sends isActive false", () => {
+test("disable sends isActive false and re-enables the row buttons", () => {
   assert.ok(toggled);
   assert.equal(toggled.isActive, false);
+  const buttons = [...root.querySelectorAll("tbody button")];
+  assert.ok(buttons.length > 0 && buttons.every((b) => !b.disabled), "Row buttons must not stay disabled after toggle");
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

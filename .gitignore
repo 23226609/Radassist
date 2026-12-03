@@ -14,3 +14,7 @@ __pycache__
 data/
 *.dcm
 mimic-cxr*
+
+# OS and backup leftovers
+.DS_Store
+*.bak

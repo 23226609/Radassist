@@ -4,9 +4,15 @@
 const AuditLog = require('../models/AuditLog');
 const ApiError = require('../utils/ApiError');
 const catchAsync = require('../utils/catchAsync');
+const addAuditLog = require('../utils/auditLogger');
+
+const asString = (v) => (typeof v === 'string' ? v.trim() : '');
 
 exports.listLogs = catchAsync(async (req, res) => {
-  const { action, userId, q, sortDir = 'desc' } = req.query;
+  const action = asString(req.query.action);
+  const userId = asString(req.query.userId);
+  const q = asString(req.query.q);
+  const sortDir = asString(req.query.sortDir) || 'desc';
   const filter = {};
   if (action) filter.action = action;
   if (userId) filter.userId = userId;
@@ -41,6 +47,7 @@ exports.deleteLog = catchAsync(async (req, res, next) => {
   if (!log) return next(ApiError.notFound(`Audit log ${id} not found`));
 
   await AuditLog.deleteOne({ _id: log._id });
+  await addAuditLog(req.user.userId, 'AUDIT_DELETED', `Deleted audit log ${log.logId || log._id}`);
   res.json({ success: true });
 });
 
@@ -51,6 +58,14 @@ exports.deleteLogs = catchAsync(async (req, res, next) => {
   const ids = asIdList(req.body);
   if (!ids.length) return next(ApiError.badRequest('Select at least one audit log.'));
 
-  const result = await AuditLog.deleteMany({ logId: { $in: ids } });
-  res.json({ success: true, deleted: result.deletedCount || 0 });
+  const mongoose = require('mongoose');
+  const objectIds = ids.filter((id) => mongoose.Types.ObjectId.isValid(id));
+  const result = await AuditLog.deleteMany(
+    objectIds.length ? { $or: [{ logId: { $in: ids } }, { _id: { $in: objectIds } }] } : { logId: { $in: ids } }
+  );
+  const deleted = result.deletedCount || 0;
+  if (deleted > 0) {
+    await addAuditLog(req.user.userId, 'AUDIT_DELETED', `Deleted ${deleted} audit ${deleted === 1 ? 'log' : 'logs'}`);
+  }
+  res.json({ success: true, deleted });
 });

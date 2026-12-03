@@ -22,6 +22,8 @@ const notificationSchema = new mongoose.Schema(
 
 notificationSchema.index({ userId: 1, createdAt: -1 });
 notificationSchema.index({ userId: 1, read: 1 });
+notificationSchema.index({ userId: 1, digestSentAt: 1, createdAt: 1 });
+notificationSchema.index({ userId: 1, eventType: 1, caseId: 1 });
 
 module.exports = mongoose.model('Notification', notificationSchema);
 module.exports.EVENT_TYPES = EVENT_TYPES;

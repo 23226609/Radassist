@@ -9,13 +9,22 @@ const senderAddress = () => String(process.env.ACS_SENDER_ADDRESS || '').trim() 
 const emailConfigured = () => Boolean(String(process.env.ACS_CONNECTION_STRING || '').trim());
 
 // Replaced by the tests, so no real email is sent from them.
-let emailClientFactory = (connectionString) => {
+let cachedConn = '';
+let cachedClient = null;
+let customFactory = null;
+
+function defaultEmailClientFactory(connectionString) {
+  if (cachedClient && cachedConn === connectionString) return cachedClient;
   const { EmailClient } = require('@azure/communication-email');
-  return new EmailClient(connectionString);
-};
+  cachedConn = connectionString;
+  cachedClient = new EmailClient(connectionString);
+  return cachedClient;
+}
 
 function _setEmailClientFactory(factory) {
-  emailClientFactory = factory;
+  customFactory = factory;
+  cachedConn = '';
+  cachedClient = null;
 }
 
 /**
@@ -30,21 +39,39 @@ async function sendPlainEmail({ to, subject, text }) {
   const address = String(to || '').trim();
   if (!address) throw new Error('Email is not available: there is no recipient.');
 
-  const client = emailClientFactory(process.env.ACS_CONNECTION_STRING.trim());
-  const poller = await client.beginSend({
-    senderAddress: senderAddress(),
-    content: { subject, plainText: text },
-    recipients: { to: [{ address }] },
+  const conn = process.env.ACS_CONNECTION_STRING.trim();
+  const client = (customFactory || defaultEmailClientFactory)(conn);
+  let timer = null;
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error('Azure Communication Services did not finish in time.')), EMAIL_TIMEOUT_MS);
+    if (timer.unref) timer.unref();
   });
-  const result = await Promise.race([
-    poller.pollUntilDone(),
-    new Promise((_, reject) => setTimeout(() => reject(new Error('Azure Communication Services did not finish in time.')), EMAIL_TIMEOUT_MS).unref()),
-  ]);
-  const status = String(result?.status || '');
-  if (status && status !== 'Succeeded') {
-    throw new Error(`Azure Communication Services email ${status}${result?.error?.message ? `: ${result.error.message}` : ''}`);
+  let poller;
+  try {
+    const result = await Promise.race([
+      (async () => {
+        poller = await client.beginSend({
+          senderAddress: senderAddress(),
+          content: { subject, plainText: text },
+          recipients: { to: [{ address }] },
+        });
+        return poller.pollUntilDone();
+      })(),
+      timeoutPromise,
+    ]);
+    const status = String(result?.status || '');
+    if (status && status !== 'Succeeded') {
+      throw new Error(`Azure Communication Services email ${status}${result?.error?.message ? `: ${result.error.message}` : ''}`);
+    }
+    return { messageId: String(result?.id || ''), status: status || 'Succeeded' };
+  } catch (err) {
+    if (poller && typeof poller.stopPolling === 'function') {
+      try { poller.stopPolling(); } catch { /* ignore */ }
+    }
+    throw err;
+  } finally {
+    if (timer) clearTimeout(timer);
   }
-  return { messageId: String(result?.id || ''), status: status || 'Succeeded' };
 }
 
 module.exports = {

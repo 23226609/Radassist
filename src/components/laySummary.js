@@ -60,6 +60,7 @@ let speakUtterance = null;
 let speakRunId = 0;
 let speakTimer = null;
 let speakOnFinish = null;
+let speakVoicesCleanup = null;
 
 // Warm up Chrome's asynchronous voice list early so Google Putonghua / UK voices are ready on first click.
 try { window.speechSynthesis?.getVoices?.(); } catch { /* linkedom */ }
@@ -73,6 +74,10 @@ function stopSpeaking() {
   if (speakTimer) {
     clearTimeout(speakTimer);
     speakTimer = null;
+  }
+  if (speakVoicesCleanup) {
+    try { speakVoicesCleanup(); } catch { /* ignore */ }
+    speakVoicesCleanup = null;
   }
   try { window.speechSynthesis?.cancel(); } catch { /* linkedom */ }
   speaking = false;
@@ -286,6 +291,7 @@ function speakSummary(version, legacy, kind, onFinish) {
     if (ok) startOnce();
   };
   synth.addEventListener("voiceschanged", onVoices);
+  speakVoicesCleanup = () => synth.removeEventListener("voiceschanged", onVoices);
   synth.getVoices?.();
   speakTimer = setTimeout(startOnce, 600);
   return true;
@@ -541,7 +547,10 @@ function highlightGlossaryNodes(text, glossary) {
     .sort((a, b) => b.term.length - a.term.length);
   if (!terms.length) return [text];
 
-  const pattern = new RegExp(`(${terms.map((t) => escapeRegExp(t.term)).join("|")})`, "gi");
+  const toMatcher = (term) => (/^[A-Za-z0-9]/.test(term) && /[A-Za-z0-9]$/.test(term)
+    ? `\\b${escapeRegExp(term)}\\b`
+    : escapeRegExp(term));
+  const pattern = new RegExp(`(${terms.map((t) => toMatcher(t.term)).join("|")})`, "gi");
   const parts = String(text || "").split(pattern);
   const lookup = new Map(terms.map((t) => [t.term.toLowerCase(), t]));
   return parts.map((part) => {

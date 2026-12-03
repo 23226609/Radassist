@@ -43,7 +43,12 @@ function parseCsvLine(line) {
 // Frontal rows only (PA or AP) from the metadata CSV, gzipped or plain.
 async function readFrontalMetadata(file) {
   const raw = fs.createReadStream(file);
-  const input = /\.gz$/i.test(file) ? raw.pipe(zlib.createGunzip()) : raw;
+  let input = raw;
+  if (/\.gz$/i.test(file)) {
+    const gunzip = zlib.createGunzip();
+    raw.on('error', (err) => gunzip.destroy(err));
+    input = raw.pipe(gunzip);
+  }
   const lines = readline.createInterface({ input, crlfDelay: Infinity });
   let header = null;
   const rows = [];

@@ -160,7 +160,7 @@ Demo users (seeded). The password for each seeded account is the matching `SEED_
 
 `npm run seed` and `npm run reset-demo-passwords` (in `backend/`) read the five `SEED_*_PASSWORD` variables and stop, changing nothing, if one is missing or still says `CHANGE_ME`. Copy `backend/.env.example` to `backend/.env` and fill them in. `scripts/test-e2e-case.mjs` also needs `SEED_ADMIN_PASSWORD` and a backend already listening on `PORT`.
 
-The login page keeps five **Classroom demo credentials** buttons (`src/components/login.js`). They fill a fixed classroom password and sign that account in. They work only while the database passwords match those classroom values. They stay on the page for the viva; do not ship that screen to a public host.
+The login page keeps five **Classroom demo credentials** buttons (`src/components/login.js`). They fill a fixed classroom password and sign that account in. They work only while the database passwords match those classroom values. They stay on the page for the viva; build with `VITE_DEMO_MODE=false` to hide the demo credentials block and pre-filled inputs before any public deployment. The login page has no Register link. An administrator creates accounts on the Users page. Typing `#/register` still opens the old form, and the server still rejects a visitor.
 
 Only an administrator can create an account (`POST /api/auth/register` needs an admin token; the **Users** page does the same job).
 
@@ -367,7 +367,7 @@ Shared pieces:
 | --- | --- | --- | --- |
 | `GET` | `/api/health` | public | `{ mongo: "up"\|"down" }` |
 | `POST` | `/api/auth/login` | public | JWT |
-| `POST` | `/api/auth/register` | public | Demo signup |
+| `POST` | `/api/auth/register` | admin | Admin-only account creation (clinical roles) |
 | `GET` | `/api/auth/me` | any | Session user |
 | `POST` | `/api/auth/logout` | any | Audit only |
 | `GET` | `/api/cases` | any | Doctors: `finalized` and `requested`. Technicians: `requested` only, film and report stripped |
@@ -434,8 +434,10 @@ Paths and CORS are environment variables, with home-directory defaults so the fi
 | `UPLOAD_DIR` | `~/curv_uploads` |
 | `MLX_VLM_SERVER` | `http://localhost:8080/chat/completions` |
 | `ALLOWED_ORIGINS` | `http://localhost:5002`, `http://127.0.0.1:5002`, `http://localhost:5173`, `http://127.0.0.1:5173` |
+| `MAX_UPLOAD_BYTES` | `67108864` (64 MB) |
+| `MIDDLEWARE_SECRET` | _(optional)_ When set on both backend and middleware, `/analyze` requires a matching `X-Middleware-Secret` header |
 
-Methods allowed on the middleware are `GET` and `POST` only. Set the variables when the weights or the prompt file live somewhere else.
+Methods allowed on the middleware are `GET` and `POST` only. Routes run synchronously on FastAPI's worker threadpool so a slow CURV inference does not block `/health`. Set the variables when the weights or the prompt file live somewhere else.
 
 ### Azure OpenAI (optional)
 
@@ -476,7 +478,7 @@ npm run dev            # nodemon on :5002 (or: node server.js)
 
 If the `com.radassist.*` LaunchAgents are installed, they already run the backend, frontend, middleware, and model server. Restart one with `launchctl kickstart -k gui/$(id -u)/com.radassist.nodebackend` instead of starting a second copy.
 
-`backend/.env` needs at least `PORT`, `MONGODB_URI`, `MONGODB_DB`, `JWT_SECRET`, `AI_BASE_URL` (usually `http://localhost:8001`) and the five `SEED_*_PASSWORD` values. `ALLOWED_ORIGINS` (comma-separated) lists the browser origins allowed to call the API from another origin; it defaults to the local dev servers. `backend/.env.example` shows every setting with placeholders. Never commit `backend/.env`.
+`backend/.env` needs at least `PORT`, `MONGODB_URI`, `MONGODB_DB`, `JWT_SECRET` (at least 16 characters; the server refuses to start if unset or `CHANGE_ME`), `AI_BASE_URL` (usually `http://localhost:8001`) and the six `SEED_*_PASSWORD` values. `ALLOWED_ORIGINS` (comma-separated) lists the browser origins allowed to call the API from another origin; it defaults to the local dev servers. `backend/.env.example` shows every setting with placeholders. Never commit `backend/.env`.
 
 Useful scripts:
 
@@ -514,7 +516,7 @@ Frontend (jsdom via linkedom, no browser):
 npm test
 ```
 
-`npm test` runs **39** scripts and stops at the first failing file. The current suite passes with 0 failures. It covers sentence tags and the normal/abnormal rules, measurement and the cardiothoracic ratio, the tag edit functions, the report layout and the two downloads, the API side of tags (`test-tag-backend.cjs`), the MIMIC import (`test-mimic-import.cjs`), report unwrap/parse, the review page, automatic box placement, Azure bbox, confidence, export, report popup, diagnosis, patients, new patient, cases, pagination, new-case drop zone, DICOM, audit bulk-delete, users page, share page, analysis job, shell menu, the API and the agent (`test-api.cjs`, `test-agent.cjs`), lay summary, the patient portal, notifications, security, and the login page.
+`npm test` runs **40** scripts and stops at the first failing file. The current suite passes with 0 failures. It covers sentence tags and the normal/abnormal rules, measurement and the cardiothoracic ratio, the tag edit functions, the report layout and the two downloads, the API side of tags (`test-tag-backend.cjs`), the MIMIC import (`test-mimic-import.cjs`), report unwrap/parse, the review page, automatic box placement, Azure bbox, confidence, export, report popup, diagnosis, patients, new patient, cases, pagination, new-case drop zone, DICOM, audit bulk-delete, users page, share page, analysis job, shell menu, the API and the agent (`test-api.cjs`, `test-agent.cjs`), lay summary, the patient portal, notifications, security, the login page, and the audit-fix regression suite (`test-audit-fixes.cjs`).
 
 `scripts/test-patient-page.mjs` covers the chart: Azure findings only for endorsed reports, the running / failed / Retry states, hiding findings from technicians, the Care notes section, the Sepsis and Care notes windows (URL, separate windows, window reuse, saves posted back to the chart), and the blocked-pop-up panel.
 
@@ -528,7 +530,7 @@ Production build:
 npm run build
 ```
 
-This completes with no errors. The bundled JavaScript is about 655 kB, above Vite’s 500 kB hint. That hint is not a build failure.
+This completes with no errors. The bundled JavaScript is about 659 kB, above Vite’s 500 kB hint. That hint is not a build failure.
 
 Against a **running** backend:
 
@@ -536,7 +538,7 @@ Against a **running** backend:
 node scripts/test-e2e-case.mjs
 ```
 
-Logs in as admin and checks each case: GET 200, clean `reportText`, findings array, image URL if `imageId` is set.
+Logs in as admin and checks each case: GET 200, a non-empty `reportText` once a film exists, a findings array, and the image URL when `imageId` is set. A case with no film yet is skipped. An empty report there is a booking that has not been scanned, not a failed draft.
 
 ### Maintenance scripts (`backend/`)
 
@@ -628,7 +630,7 @@ The DICOM films are for the measurement demo: upload one as a new case (the exis
 | Item | Why |
 | --- | --- |
 | Use `npm run dev` (nodemon) in `backend/` | Avoids “route not found” after adding APIs |
-| Login page demo buttons | Left in place for the classroom viva. They show the five accounts and their classroom passwords. Remove or hide that block before any public deployment |
+| Login page demo buttons | Left in place for the classroom viva. Set `VITE_DEMO_MODE=false` when building to hide the demo credentials block before any public deployment |
 | Rotate the passwords of any shared Cosmos account | The accounts that were seeded earlier still have the old demo passwords until you run `npm run reset-demo-passwords` with new ones |
 | Do not store JWT in `localStorage` for a real hospital deploy | XSS can steal it; httpOnly cookies are safer |
 | Full DICOM viewer | Uncompressed `.dcm` is rendered to PNG. Compressed transfer syntaxes and a PACS viewer are still out of scope |
@@ -675,21 +677,50 @@ Patient accounts are strictly read-only (`denyPatient` / `patientReadsOwnOnly` i
 
 ### What was last verified
 
-- `npm test`: all 39 scripts, 0 failures.
-- `npm run build`: completes. The JavaScript bundle is about 655 kB (Vite’s size hint only).
-- `python3 -m py_compile middleware.py`: succeeds after the path and CORS change.
-- `node scripts/test-e2e-case.mjs` was not run in that pass: nothing was listening on port 5002, and `backend/.env` had no `SEED_ADMIN_PASSWORD`. Add that variable and start the API before using the live check.
+Official `npm test`: all 40 scripts, 0 failures. That covers review and reporting (tags, confidence, boxes, export, diagnosis, the Second Reader panel), patients and cases, booking and slots, the shell menu, users, the share page, audit, the analysis job, the MIMIC import, the API, the agent, the lay summary, the patient portal, notifications, security, the login page, and the security/clinical regression suite (`test-audit-fixes.cjs`).
+
+`npm run build` completes. The JavaScript bundle is about 659 kB (Vite’s size hint only). `python3 -m py_compile middleware.py` succeeds.
+
+Extra scripts, not part of `npm test`:
+
+- `node scripts/test-e2e-case.mjs` against the live API, read-only: every case returned successfully (407 cases). The first run reported 1,615 passed and 13 failed. All 13 were bookings with no film yet, so the report text was empty. The app is correct. The script now skips a case that has no film, and does not require report text there.
+- `scripts/test-biolaysum-export.cjs`: passed. It only reads one endorsed case.
+- `scripts/test-biolaysum.py`: exited 0. Six generation runs completed. One experimental prompt setting failed. That experiment is not used by the app.
+
+Live UI, with the API on port 5002 and the frontend at http://localhost:5173. Nothing below wrote to the database:
+
+- Login, Sign in, the classroom buttons, and a wrong-password error. The login page does not show a Register link.
+- Radiologist work list, queues, search, case rows, and Urgent attention.
+- Patient Master, enquiry for Mei Chen, and her chart (identity, studies, Sepsis, Care notes).
+- Case archive.
+- A draft on Review: sentence tags, the confidence slider, hover binding, and the Save draft, Endorse, Word, PDF, and Re-run AI controls were present. The Second Reader panel was opened and not re-run. Share stays hidden until the report is endorsed.
+- An endorsed report shows Share and Patient view.
+- PDF and Word export (written to a temp folder, then deleted).
+- Notifications.
+- A radiologist cannot open Users. A technician is sent away from Audit.
+- Admin Users and Audit, read only. No account was created.
+- A referring doctor’s examination enquiry, Mei Chen’s chart, and the booking calendar (opened and closed, nothing booked).
+- A technician’s Requested-case queue and the upload page (opened, no file sent).
+- The patient portal: My reports, My appointments, an endorsed report, the lay summary, text size, Listen / Read aloud, View X-ray, Download PDF, the language toggle, notifications, and no access to the staff work list.
+- Sign out returns to the login page.
+
+The booking dialog has a Close button, and it still closes from Cancel, the backdrop, or Escape.
+
+Not exercised on the live database, on purpose: a full CURV or Azure job, Endorse, Save draft, Share, Delete, creating a user, and booking a new slot.
 
 ---
 
 ## Security
 
 - Never commit `.env`, `node_modules`, `uploads`, or `dist`.
-- Seed accounts are for local/demo use only.
-- Helmet is on. Express and the CURV middleware both allow only the origins in `ALLOWED_ORIGINS` (local Vite and API ports by default). The middleware accepts `GET` and `POST` only.
-- GridFS images under `/api/images/:id` require a valid JWT. A **share link** is the exception: `GET /api/share/:token` and `.../image` are public for that one endorsed case.
-- Technician API responses omit the film, report text, findings, and patient-chart findings.
-- The Sepsis / Care notes windows only accept chart updates posted from the same origin.
+- Seed accounts are for local/demo use only. Build the frontend with `VITE_DEMO_MODE=false` to hide the classroom demo credentials block.
+- Helmet is on, `JWT_SECRET` is validated at startup (≥16 chars, `HS256` pinned), and in-memory rate limits protect `/api/auth/login` and `/api/share/*`. Express and the CURV middleware both allow only the origins in `ALLOWED_ORIGINS` (local Vite and API ports by default). The middleware accepts `GET` and `POST` only, enforces a 64 MB upload cap, and supports an optional `MIDDLEWARE_SECRET` header.
+- Query parameters (`status`, `q`, `patientId`, `role`, `action`, `userId`, `sortBy`) are coerced to plain strings and allow-listed to prevent NoSQL operator injection and patient search/sort oracles. `/api/stats` caching is isolated per role/user.
+- GridFS images under `/api/images/:id` require a valid JWT and enforce role checks (technicians are blocked; referring doctors and patients may only load films for eligible finalized reports). A **share link** is the exception: `GET /api/share/:token` and `.../image` are public for that one endorsed case, with AI provenance and radiologist remarks stripped.
+- Untrusted clinical chart fields are passed in the `user` turn (never interpolated into `system` instructions) in History Reasoning and Second Reader prompts.
+- Technician API responses omit the film, report text, diagnosis, findings, and patient-chart findings.
+- The Sepsis / Care notes / Report / Review windows only send and accept `postMessage` updates for `window.location.origin`.
+- Signing out clears `localStorage` (`radassist.auth`), stops active pollers and TTS read-aloud, and revokes cached film Object URLs.
 
 ---
 

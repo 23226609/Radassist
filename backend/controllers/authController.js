@@ -1,6 +1,7 @@
 // controllers/authController.js
 // Login / register / me. Register needs an administrator's token (see routes/auth.js).
 
+const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 const ApiError = require('../utils/ApiError');
@@ -36,11 +37,11 @@ function toSafeUser(user) {
 
 exports.login = catchAsync(async (req, res, next) => {
   const { username, password } = req.body || {};
-  if (!username || !password) {
+  if (typeof username !== 'string' || !username.trim() || typeof password !== 'string' || !password) {
     return next(ApiError.badRequest('Please provide username and password.'));
   }
 
-  const login = String(username).toLowerCase();
+  const login = username.trim().toLowerCase();
   const user = await User.findOne({
     $or: [
       { username: login },
@@ -65,26 +66,29 @@ exports.login = catchAsync(async (req, res, next) => {
 
 exports.register = catchAsync(async (req, res, next) => {
   const { username, password, name, email, role, department } = req.body || {};
-  if (!username || !password || !name || !email) {
+  if (typeof username !== 'string' || !username.trim()
+    || typeof password !== 'string' || !password
+    || typeof name !== 'string' || !name.trim()
+    || typeof email !== 'string' || !email.trim()) {
     return next(ApiError.badRequest('username, password, name and email are required.'));
   }
-  // Self-signup is restricted to clinical roles. Admins must be created via seed.
+  // Admin-only account creation for clinical roles. Admins cannot be created here.
   const allowed = ['technician', 'radiologist', 'doctor'];
   const finalRole = allowed.includes(role) ? role : 'technician';
-  const userId = `${finalRole.toUpperCase()}-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+  const userId = `${finalRole.toUpperCase()}-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
 
   try {
     const user = await User.create({
       userId,
-      username: String(username).toLowerCase(),
+      username: username.trim().toLowerCase(),
       password,
-      name,
-      email: String(email).toLowerCase(),
+      name: name.trim(),
+      email: email.trim().toLowerCase(),
       role: finalRole,
-      department: department || 'Radiology',
+      department: typeof department === 'string' && department.trim() ? department.trim() : 'Radiology',
     });
     const token = signToken(user);
-    await addAuditLog(user.userId, 'REGISTER', `New ${finalRole} account: ${user.name}`);
+    await addAuditLog(req.user?.userId || user.userId, 'REGISTER', `Created ${finalRole} account: ${user.name} (${user.userId})`);
     res.status(201).json({ success: true, token, user: toSafeUser(user) });
   } catch (err) {
     if (err.code === 11000) {

@@ -1,14 +1,14 @@
 // routes/cases.js
 const router = require('express').Router();
 const c = require('../controllers/caseController');
-const { authenticate, authorize, patientReadsOwnOnly } = require('../middleware/auth');
+const { authenticate, authorize, denyPatient, patientReadsOwnOnly } = require('../middleware/auth');
 const upload = require('../middleware/upload');
 
 router.use(authenticate);
 router.use(patientReadsOwnOnly);
 
 router.get('/', c.listCases);
-router.get('/availability', c.availability);
+router.get('/availability', denyPatient, c.availability);
 router.post('/request', authorize('doctor', 'admin'), c.requestExam);
 router.post('/:id/arrive', authorize('technician', 'admin'), c.confirmArrival);
 router.post('/', authorize('technician', 'admin'), upload.single('file'), c.createCase);

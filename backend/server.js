@@ -40,20 +40,51 @@ app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
 app.use(corsMiddleware());
 
 // Body parsers
-app.use(express.json({ limit: '15mb' }));
-app.use(express.urlencoded({ extended: true, limit: '15mb' }));
+app.use(express.json({ limit: '5mb' }));
+app.use(express.urlencoded({ extended: true, limit: '5mb' }));
+
+// Lightweight in-memory rate limiter (skipped in test runs).
+function rateLimit({ windowMs, max, keyPrefix }) {
+  const hits = new Map();
+  return (req, res, next) => {
+    if (process.env.NODE_ENV === 'test') return next();
+    const now = Date.now();
+    const ip = req.ip || req.socket?.remoteAddress || 'unknown';
+    const key = `${keyPrefix}:${ip}`;
+    const entry = hits.get(key);
+    if (!entry || now >= entry.resetAt) {
+      hits.set(key, { count: 1, resetAt: now + windowMs });
+      if (hits.size > 2000) {
+        for (const [k, v] of hits) if (now >= v.resetAt) hits.delete(k);
+      }
+      return next();
+    }
+    entry.count += 1;
+    if (entry.count > max) {
+      res.set('Retry-After', String(Math.ceil((entry.resetAt - now) / 1000)));
+      return next(new ApiError(429, 'Too many requests. Please try again shortly.'));
+    }
+    return next();
+  };
+}
 
 // Logging
 if (process.env.NODE_ENV === 'development') {
   app.use(morgan('dev'));
+} else if (process.env.NODE_ENV !== 'test') {
+  app.use(morgan('combined'));
 }
 
 // Routes
 app.get('/api/health', async (req, res) => {
   const mongoose = require('mongoose');
   const mongoState = mongoose.connection.readyState === 1 ? 'up' : 'down';
-  res.json({ success: true, mongo: mongoState, timestamp: new Date().toISOString() });
+  const ok = mongoState === 'up';
+  res.status(ok ? 200 : 503).json({ success: ok, mongo: mongoState, timestamp: new Date().toISOString() });
 });
+
+app.use('/api/auth/login', rateLimit({ windowMs: 15 * 60 * 1000, max: 30, keyPrefix: 'login' }));
+app.use('/api/share', rateLimit({ windowMs: 60 * 1000, max: 60, keyPrefix: 'share' }));
 
 app.use('/api/auth', authRoutes);
 app.use('/api/users', userRoutes);
@@ -77,6 +108,12 @@ app.use(errorHandler);
 // honest from the very first request and we don't race against the driver.
 // ---------------------------------------------------------------------------
 async function start() {
+  const jwtSecret = String(process.env.JWT_SECRET || '').trim();
+  if (!jwtSecret || jwtSecret === 'CHANGE_ME' || jwtSecret.length < 16) {
+    console.error('Refusing to start: JWT_SECRET must be set to a random value (at least 16 characters) in backend/.env.');
+    process.exit(1);
+  }
+
   try {
     await connectDB();
   } catch (err) {
@@ -96,14 +133,31 @@ async function start() {
   }
 
   // Once a minute, send a role's digest if that clock time has passed and there is something new.
-  startDigestScheduler();
+  const digestTimer = startDigestScheduler();
 
   const PORT = process.env.PORT || 5002;
-  app.listen(PORT, () => {
+  const server = app.listen(PORT, () => {
     console.log(`RadAssist backend running on http://localhost:${PORT}`);
   });
+
+  const shutdown = (sig) => {
+    console.log(`[server] ${sig} received, shutting down gracefully...`);
+    if (digestTimer) clearInterval(digestTimer);
+    server.close(() => {
+      const mongoose = require('mongoose');
+      mongoose.disconnect().finally(() => process.exit(0));
+    });
+    setTimeout(() => process.exit(1), 10_000).unref();
+  };
+  process.once('SIGTERM', () => shutdown('SIGTERM'));
+  process.once('SIGINT', () => shutdown('SIGINT'));
+
+  return server;
 }
 
 module.exports = app;
+module.exports.start = start;
 
-start();
+if (require.main === module) {
+  start();
+}

@@ -463,7 +463,13 @@ async function loadFilmBytes(c) {
       : await api.fetchImage(id);
     return new Uint8Array(await blob.arrayBuffer());
   })();
-  return Promise.race([work, new Promise((_, reject) => setTimeout(() => reject(new Error("The X-ray took too long to load.")), 20000))]);
+  let timer = null;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error("The X-ray took too long to load.")), 20000);
+  });
+  return Promise.race([work, timeout]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
 }
 
 function drawOverlay(ctx, width, height, overlay) {
@@ -512,18 +518,22 @@ async function canvasRenderer(bytes, overlay) {
     throw new Error("This browser cannot draw the X-ray for the download.");
   }
   const bmp = await createImageBitmap(new Blob([bytes]));
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.max(1, bmp.width);
-  canvas.height = Math.max(1, bmp.height);
-  const ctx = canvas.getContext("2d");
-  if (!ctx || typeof canvas.toBlob !== "function") throw new Error("This browser cannot draw the X-ray for the download.");
-  ctx.fillStyle = "#000";
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.drawImage(bmp, 0, 0);
-  drawOverlay(ctx, canvas.width, canvas.height, overlay || {});
-  const jpegBlob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.9));
-  if (!jpegBlob) throw new Error("The X-ray could not be drawn for the download.");
-  return { bytes: new Uint8Array(await jpegBlob.arrayBuffer()), type: "jpg", width: canvas.width, height: canvas.height, components: 3 };
+  try {
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, bmp.width);
+    canvas.height = Math.max(1, bmp.height);
+    const ctx = canvas.getContext("2d");
+    if (!ctx || typeof canvas.toBlob !== "function") throw new Error("This browser cannot draw the X-ray for the download.");
+    ctx.fillStyle = "#000";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(bmp, 0, 0);
+    drawOverlay(ctx, canvas.width, canvas.height, overlay || {});
+    const jpegBlob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.9));
+    if (!jpegBlob) throw new Error("The X-ray could not be drawn for the download.");
+    return { bytes: new Uint8Array(await jpegBlob.arrayBuffer()), type: "jpg", width: canvas.width, height: canvas.height, components: 3 };
+  } finally {
+    if (typeof bmp.close === "function") bmp.close();
+  }
 }
 
 let filmRenderer = canvasRenderer;
@@ -814,8 +824,17 @@ export function buildReportPdfBytes(c, film = null, options = {}) {
 }
 
 async function reportPdfBlob(c, variant) {
-  const blocks = buildReportBlocks(c, variant);
+  let blocks = buildReportBlocks(c, variant);
   const images = await prepareFilms(c, blocks, { pdf: true });
+  // Rasterize non-WinAnsi text (e.g. Chinese names/remarks) when running in a browser with canvas.
+  try {
+    const { rasterBlocks, needsRaster } = await import("./pdfRaster.js");
+    const hasNonAnsi = blocks.some((b) => needsRaster(b.type === "field" ? `${b.label}: ${b.value}` : b.text));
+    if (hasNonAnsi && typeof document !== "undefined" && document.createElement("canvas")?.getContext?.("2d")) {
+      blocks = await rasterBlocks(blocks);
+      return new Blob([buildPdfFromBlocks(blocks, images)], { type: "application/pdf" });
+    }
+  } catch { /* headless test environment without canvas — fall back to WinAnsi */ }
   return new Blob([buildReportPdfBytes(c, null, { variant, images })], { type: "application/pdf" });
 }
 

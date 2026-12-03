@@ -42,7 +42,7 @@ const XRAY_UI = {
   },
 };
 
-export function renderMyReportsPage({ target }) {
+export function renderMyReportsPage({ target, signal } = {}) {
   const userId = String(state.user?.userId || state.user?.username || "");
   const remembered = last.userId === userId ? last.cases : null;
   let cases = remembered || [];
@@ -71,19 +71,35 @@ export function renderMyReportsPage({ target }) {
     }
   }
 
+  signal?.addEventListener("abort", () => {
+    xrayOpen = false;
+    revokeXray();
+  }, { once: true });
+
+  if (typeof document !== "undefined") {
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && xrayOpen) {
+        e.preventDefault();
+        closeXray();
+      }
+    }, signal ? { signal } : undefined);
+  }
+
   async function load() {
     error = "";
     try {
       const data = await api.listCases();
+      if (signal?.aborted) return;
       cases = sortReports(Array.isArray(data.cases) ? data.cases : []);
       last = { userId, cases };
     } catch (err) {
+      if (signal?.aborted) return;
       cases = [];
       last = { userId: "", cases: null };
       error = err.message || "Could not load your reports.";
     } finally {
       loading = false;
-      paint();
+      if (!signal?.aborted) paint();
     }
   }
 
@@ -182,7 +198,9 @@ export function renderMyReportsPage({ target }) {
                 }),
                 xrayHighlight
                   ? el("div", { id: "xray-highlight-layer", class: "pointer-events-none absolute inset-0" },
-                    ...highlights.map((h, i) => {
+                    ...highlights
+                      .filter((h) => Array.isArray(h?.bbox) && h.bbox.length === 4)
+                      .map((h, i) => {
                       const [l, t, w, ht] = h.bbox;
                       return el("div", {
                         class: "absolute rounded border-2 border-amber-400 bg-amber-300/20",

@@ -67,17 +67,29 @@ export async function renderReportViewPage({ target }) {
 
   function notifyOpener() {
     try {
-      window.opener?.postMessage({ type: "radassist-case-updated", caseId }, "*");
+      window.opener?.postMessage({ type: "radassist-case-updated", caseId }, window.location.origin);
     } catch { /* popup tests / no opener */ }
   }
 
+  let pollInFlight = false;
+  let pollErrors = 0;
   function watchGenerating() {
     if (genPoll || !stored || !isGenerating(stored)) return;
     genPoll = setInterval(async () => {
+      if (pollInFlight) return;
+      pollInFlight = true;
       try {
         await load();
+        pollErrors = 0;
       } catch (err) {
+        pollErrors += 1;
         error = err.message || "Could not load the report.";
+        if (pollErrors >= 5) {
+          clearInterval(genPoll);
+          genPoll = null;
+        }
+      } finally {
+        pollInFlight = false;
       }
       paint();
       if (!stored || !isGenerating(stored)) {
@@ -115,7 +127,9 @@ export async function renderReportViewPage({ target }) {
         if (!silent) {
           toast(textEditable()
             ? "Report saved. Film boxes now match this draft."
-            : "Remarks saved. The finalized report was not changed.");
+            : stored?.status === "finalized"
+              ? "Remarks saved. The finalized report was not changed."
+              : "Remarks saved.");
           notifyOpener();
         }
       } catch (err) {

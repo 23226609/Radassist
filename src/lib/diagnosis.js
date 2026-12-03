@@ -25,5 +25,5 @@ export function needsAzureDiagnosis(c = {}) {
   if (/generating report/i.test(d)) return false;
   if (/^(awaiting ai analysis|ai report)$/i.test(d)) return true;
   if (/^chest x[- ]?ray/i.test(d)) return true;
-  return d.length > 90;
+  return false;
 }

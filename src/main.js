@@ -2,12 +2,12 @@
 // Entry point. Wires up the state-render cycle and renders the right page.
 
 import { state, setState, setPage, subscribe, applyHash, parseHash } from "./state.js";
-import { api, getSession } from "./api.js";
-import { Shell } from "./components/header.js";
+import { api, getSession, setSession, clearClientCaches } from "./api.js";
+import { Shell, stopHeaderPolls } from "./components/header.js";
 import { renderLoginPage, renderRegisterPage } from "./components/login.js";
 import { renderDashboardPage, stopDashboardWatch } from "./components/dashboard.js";
 import { renderNewCasePage } from "./components/newCase.js";
-import { renderReviewPage, stopReviewWatch } from "./components/review.js";
+import { renderReviewPage, stopReviewWatch, clearImageCache } from "./components/review.js";
 import { renderAuditPage } from "./components/audit.js";
 import { renderPatientsPage, renderPatientPage } from "./components/patients.js";
 import { renderNewPatientPage } from "./components/newPatient.js";
@@ -16,20 +16,39 @@ import { renderMyReportsPage } from "./components/myReports.js";
 import { renderMyAppointmentsPage } from "./components/myAppointments.js";
 import { renderNotificationsPage } from "./components/notifications.js";
 import { renderUsersPage } from "./components/users.js";
-import { renderBedsPage, renderMonitorPage, renderLabsPage, renderNotesPage } from "./components/clinical.js";
+import { renderMonitorPage, renderLabsPage, renderNotesPage } from "./components/clinical.js";
 import { renderSharePage } from "./components/shareView.js";
 import { isReportPopup, renderReportViewPage } from "./components/reportView.js";
+import { stopReadAloud } from "./components/laySummary.js";
 import { el, mount } from "./dom.js";
 import { stopAnalysisWatch } from "./lib/analysisJob.js";
-import { isChartWindow, renderChartWindow } from "./lib/chartWindow.js";
-import { canUpload, canEditPatient, canSeeAudit, isAdmin, allowedPage, defaultPage, isTechnician, roleOf } from "./lib/roles.js";
+import { isChartWindow, renderChartWindow, closeChartPanel } from "./lib/chartWindow.js";
+import { canUpload, canEditPatient, canSeeAudit, isAdmin, allowedPage, defaultPage, isTechnician, isPatient, roleOf } from "./lib/roles.js";
 import "./index.css";
 
 const app = document.getElementById("app");
+let pageAbort = null;
+
+function resetPageLifecycle() {
+  pageAbort?.abort();
+  pageAbort = typeof AbortController !== "undefined" ? new AbortController() : null;
+  stopReadAloud();
+  return pageAbort?.signal;
+}
 
 async function logout() {
+  pageAbort?.abort();
+  pageAbort = null;
   stopAnalysisWatch();
+  stopDashboardWatch();
+  stopReviewWatch();
+  stopHeaderPolls();
+  stopReadAloud();
+  closeChartPanel();
+  clearImageCache();
+  clearClientCaches();
   try { await api.logout(); } catch { /* ignore */ }
+  setSession(null);
   setState({ user: null, token: null, page: "login", query: {}, cases: [], selectedCaseId: null, selectedPatientId: null });
 }
 
@@ -75,8 +94,19 @@ async function bootstrap() {
     }, { replaceHash: true });
     try {
       const me = await api.me();
-      setState({ user: me.user }, { skipHash: true });
+      const sameUser = state.user && me.user
+        && state.user.userId === me.user.userId
+        && state.user.role === me.user.role
+        && state.user.name === me.user.name
+        && state.user.patientId === me.user.patientId;
+      setSession({ token: session.token, user: me.user });
+      if (sameUser) {
+        state.user = me.user;
+      } else {
+        setState({ user: me.user }, { skipHash: true });
+      }
     } catch {
+      setSession(null);
       setState({ token: null, user: null, page: "login", query: {} });
     }
   } else {
@@ -89,39 +119,51 @@ async function bootstrap() {
 
 function render() {
   if (state.page === "share") {
+    const signal = resetPageLifecycle();
     const target = el("div");
     mount(app,
       el("div", { class: "min-h-screen bg-slate-50 text-slate-900" }, target)
     );
-    renderSharePage({ target });
+    renderSharePage({ target, signal });
     return;
   }
 
   // Login / Register are full-page views.
   if (!state.user) {
+    resetPageLifecycle();
     if (state.page === "register") renderRegisterPage();
     else renderLoginPage();
     return;
   }
 
-  // ?view=report&caseId=... is opened as its own browser window.
+  // ?view=report&caseId=... is opened as its own browser window (clinicians only).
   // Don't remount if it's already up — a second pass (session refresh)
   // would destroy the textareas the doctor is typing in.
   if (isReportPopup()) {
+    if (isPatient(state.user) || isTechnician(state.user)) {
+      mount(app, el("main", { class: "p-8 text-sm text-slate-700" }, "You do not have permission to open this report view."));
+      return;
+    }
     if (app.dataset.reportPopup === "1") return;
     app.dataset.reportPopup = "1";
+    const signal = resetPageLifecycle();
     const target = el("div");
     mount(app,
       el("div", { class: "min-h-screen bg-slate-50 text-slate-900" }, target)
     );
-    renderReportViewPage({ target });
+    renderReportViewPage({ target, signal });
     return;
   }
 
-  // ?view=sepsis|notes&patientId=... is a chart window for one patient.
+  // ?view=sepsis|notes|patient&patientId=... is a chart window for one patient (staff only).
   if (isChartWindow()) {
+    if (isPatient(state.user)) {
+      mount(app, el("main", { class: "p-8 text-sm text-slate-700" }, "Patient accounts cannot open clinical chart windows."));
+      return;
+    }
     if (app.dataset.chartWindow === "1") return;
     app.dataset.chartWindow = "1";
+    resetPageLifecycle();
     renderChartWindow({ target: app });
     return;
   }
@@ -177,7 +219,6 @@ function render() {
     case "cases":     pageNode = "cases";     break;
     case "case":      pageNode = "case";      break;
     case "users":     pageNode = "users";     break;
-    case "beds":      pageNode = "beds";      break;
     case "monitor":   pageNode = "monitor";   break;
     case "labs":      pageNode = "labs";      break;
     case "notes":     pageNode = "notes";     break;
@@ -188,6 +229,7 @@ function render() {
     default:          pageNode = "dashboard";
   }
 
+  const signal = resetPageLifecycle();
   const shell = Shell({ onLogout: logout });
   mount(app, shell.root);
   const target = shell.main;
@@ -197,41 +239,39 @@ function render() {
 
   // Now mount the page content into target.
   if (pageNode === "dashboard") {
-    renderDashboardPage({ target });
+    renderDashboardPage({ target, signal });
   } else if (pageNode === "new") {
-    renderNewCasePage({ target });
+    renderNewCasePage({ target, signal });
   } else if (pageNode === "review") {
-    renderReviewPage({ target });
+    renderReviewPage({ target, signal });
   } else if (pageNode === "audit") {
-    renderAuditPage({ target });
+    renderAuditPage({ target, signal });
   } else if (pageNode === "patients") {
-    renderPatientsPage({ target });
+    renderPatientsPage({ target, signal });
   } else if (pageNode === "patient") {
-    renderPatientPage({ target });
+    renderPatientPage({ target, signal });
   } else if (pageNode === "new-patient") {
-    renderNewPatientPage({ target });
+    renderNewPatientPage({ target, signal });
   } else if (pageNode === "cases") {
-    renderCasesPage({ target });
+    renderCasesPage({ target, signal });
   } else if (pageNode === "case") {
-    renderCasePage({ target });
+    renderCasePage({ target, signal });
   } else if (pageNode === "users") {
-    renderUsersPage({ target });
-  } else if (pageNode === "beds") {
-    renderBedsPage({ target });
+    renderUsersPage({ target, signal });
   } else if (pageNode === "monitor") {
-    renderMonitorPage({ target });
+    renderMonitorPage({ target, signal });
   } else if (pageNode === "labs") {
-    renderLabsPage({ target });
+    renderLabsPage({ target, signal });
   } else if (pageNode === "notes") {
-    renderNotesPage({ target });
+    renderNotesPage({ target, signal });
   } else if (pageNode === "requests") {
-    renderRequestedPage({ target });
+    renderRequestedPage({ target, signal });
   } else if (pageNode === "my-reports") {
-    renderMyReportsPage({ target });
+    renderMyReportsPage({ target, signal });
   } else if (pageNode === "my-appointments") {
-    renderMyAppointmentsPage({ target });
+    renderMyAppointmentsPage({ target, signal });
   } else if (pageNode === "notifications") {
-    renderNotificationsPage({ target });
+    renderNotificationsPage({ target, signal });
   }
 }
 
@@ -252,4 +292,3 @@ try {
 } catch { /* tests */ }
 
 bootstrap();
-render();

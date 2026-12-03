@@ -2,6 +2,8 @@
 
 const mongoose = require('mongoose');
 const Case = require('../models/Case');
+const CaseEmbedding = require('../models/CaseEmbedding');
+const Notification = require('../models/Notification');
 const Patient = require('../models/Patient');
 const { nameFieldsFrom, composePatientName } = require('./patientName');
 const { bucket } = require('../controllers/_gridfs');
@@ -51,7 +53,7 @@ async function upsertPatientFromCase(c) {
   if (!p.sex && sexValue) p.sex = sexValue;
   if (!p.history && c.history) p.history = c.history;
   if (!p.name) p.name = composePatientName(p);
-  await p.save();
+  if (p.isModified()) await p.save();
   return p;
 }
 
@@ -81,6 +83,10 @@ async function removeCaseRecord(c) {
   if (!c) return '';
   await deleteGridFsFile(c.imageId);
   await deleteCaseDocument(c);
+  if (c.caseId) {
+    await CaseEmbedding.deleteMany({ caseId: c.caseId }).catch(() => {});
+    await Notification.deleteMany({ caseId: c.caseId }).catch(() => {});
+  }
   return c.caseId || String(c._id || '');
 }
 

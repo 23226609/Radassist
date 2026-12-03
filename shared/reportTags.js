@@ -191,8 +191,10 @@ function namesUndeniedAbnormality(sentence) {
     const own = cue ? text.slice(cue.index) : "";
     const before = cue ? text.slice(0, cue.index) : text;
     if (cue) {
-      // "effusion has resolved" denies the whole clause, "without edema" only what follows.
-      if (!/^resolved$/i.test(cue[0]) && ABNORMAL_RE.test(before)) return true;
+      // Post-positioned negations ("effusion has resolved", "effusion is absent",
+      // "pneumothorax is not seen") deny what precedes them; "without edema" denies only what follows.
+      const postNegation = /^(?:resolved|cleared|absent|not\s+(?:seen|present|identified|detected|demonstrated|evident)|ruled\s+out|excluded)\b/i;
+      if (!postNegation.test(own) && ABNORMAL_RE.test(before)) return true;
       inherited = true;
       continue;
     }
@@ -289,12 +291,15 @@ export function parseReportSections(reportText) {
     }
     if (current === "findings") findings.push(raw);
     else if (current === "impression") {
-      // A blank line ends the comment. The closing "Thank you" line used to
-      // do this; without it the next section would be read as comment text.
-      if (!raw.trim()) current = "done";
-      else impression.push(raw);
+      // A blank line after impression text ends the comment (closing "Thank you" line).
+      // A leading blank line immediately after "Impression:" is skipped instead of dropping the section.
+      if (!raw.trim()) {
+        if (impression.length) current = "done";
+      } else {
+        impression.push(raw);
+      }
     }
-    else pre.push(raw);
+    else if (current === "pre") pre.push(raw);
   }
   // Prose with no heading, or an Impression with no Findings heading before it.
   if (!sawFindingsHead) findings.unshift(...pre);

@@ -2,7 +2,7 @@
 
 import { el, mount } from "../dom.js";
 import { api } from "../api.js";
-import { state } from "../state.js";
+import { state, toast } from "../state.js";
 import { svgIcon } from "./icons.js";
 import { downloadReportDocx, downloadReportPdf, buildReportSections, reportSignOff } from "../lib/reportExport.js";
 import { patientDisplayName, doctorInCharge } from "../lib/tags.js";
@@ -50,7 +50,7 @@ export async function renderSharePage({ target }) {
       else if (kind === "pdf-films") await downloadReportPdf(withFilm, "films");
       else await downloadReportPdf(withFilm);
     } catch (err) {
-      error = err.message || "Download failed.";
+      toast(err.message || "Download failed.");
     } finally {
       busy = false;
       paint();

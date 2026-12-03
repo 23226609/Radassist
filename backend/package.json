@@ -19,8 +19,6 @@
     "dcmjs": "^0.51.1",
     "dotenv": "^16.4.5",
     "express": "^4.21.0",
-    "express-validator": "^7.2.0",
-    "gridfs-stream": "^1.1.1",
     "helmet": "^7.1.0",
     "jpeg-js": "^0.4.4",
     "jsonwebtoken": "^9.0.2",

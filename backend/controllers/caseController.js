@@ -17,7 +17,7 @@ const { secondOpinion } = require('../utils/secondOpinion');
 const { runAgent } = require('../utils/agent');
 const { dedupeFindings, mergeTagBoxes } = require('../utils/findingsMerge');
 const tagReport = require('../utils/tagReport');
-const { bucket, downloadImage } = require('./_gridfs');
+const { bucket, downloadImage, deleteGridFile } = require('./_gridfs');
 const { nameFieldsFrom } = require('../utils/patientName');
 const { toPublicCase, statusFilter, publicStatus, clinicianEdited } = require('../utils/caseStatus');
 const { upsertPatientFromCase, removeCaseRecord } = require('../utils/recordSync');
@@ -30,7 +30,12 @@ const notes = require('../utils/notificationCentre');
 
 let requestRules;
 function radiologyRequest() {
-  if (!requestRules) requestRules = import('../../shared/radiologyRequest.js');
+  if (!requestRules) {
+    requestRules = import('../../shared/radiologyRequest.js').catch((err) => {
+      requestRules = null;
+      throw err;
+    });
+  }
   return requestRules;
 }
 const { OWNED } = Case;
@@ -55,9 +60,9 @@ function pushEditLog(doc, entry) {
 }
 
 function sanitizeFindings(findings) {
-  return (findings || []).map((raw) => {
+  return (Array.isArray(findings) ? findings : []).slice(0, 100).map((raw) => {
     const f = raw && typeof raw.toObject === 'function' ? raw.toObject() : { ...raw };
-    if (String(f._id || '').startsWith('tmp-')) delete f._id;
+    if (f._id && !mongoose.Types.ObjectId.isValid(String(f._id))) delete f._id;
     if (String(f.id || '').startsWith('tmp-')) delete f.id;
     if (!Array.isArray(f.bbox) || f.bbox.length !== 4) f.bbox = [];
     return f;
@@ -159,19 +164,27 @@ const fs = require('fs');
 
 function escapeRegex(s) { return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
 
-// Generate a short readable id like CASE-26H8K2-3F
+// Generate a short readable id like CASE-26H8K2-3F8A
 function newCaseId() {
   const stamp = Date.now().toString(36).toUpperCase();
-  const rand = Math.random().toString(36).slice(2, 5).toUpperCase();
+  const rand = crypto.randomBytes(2).toString('hex').toUpperCase();
   return `CASE-${stamp}-${rand}`;
 }
+
+const asQueryString = (v) => (typeof v === 'string' ? v.trim() : '');
+const STAFF_SORT_FIELDS = new Set(['createdAt', 'updatedAt', 'registeredAt', 'scheduledAt', 'finalizedAt', 'caseId', 'patientId', 'patientName', 'status', 'diagnosis', 'urgent']);
+const PATIENT_SORT_FIELDS = new Set(['createdAt', 'finalizedAt', 'examinedAt', 'caseId', 'view']);
 
 // ---------------------------------------------------------------------------
 // Read endpoints
 // ---------------------------------------------------------------------------
 
 exports.listCases = catchAsync(async (req, res) => {
-  const { status, patientId, q, sortBy = 'createdAt', sortDir = 'desc' } = req.query;
+  const status = asQueryString(req.query.status);
+  const patientId = asQueryString(req.query.patientId);
+  const q = asQueryString(req.query.q);
+  const rawSortBy = asQueryString(req.query.sortBy) || 'createdAt';
+  const sortDir = asQueryString(req.query.sortDir) || 'desc';
   const filter = { ...OWNED };
 
   if (status) {
@@ -181,12 +194,20 @@ exports.listCases = catchAsync(async (req, res) => {
   if (patientId) filter.patientId = new RegExp(escapeRegex(patientId), 'i');
   if (isReferringDoctor(req.user)) {
     const allowed = ['finalized', 'requested'];
-    if (!filter.status) filter.status = { $in: allowed };
-    else if (typeof filter.status === 'string' && !allowed.includes(publicStatus(filter.status))) filter.status = '__none__';
-    else if (filter.status.$in) filter.status = '__none__';
+    if (!filter.status) {
+      filter.status = { $in: allowed };
+    } else if (typeof filter.status === 'string') {
+      if (!allowed.includes(publicStatus(filter.status))) filter.status = '__none__';
+    } else if (Array.isArray(filter.status.$in)) {
+      const kept = filter.status.$in.filter((s) => allowed.includes(publicStatus(s)));
+      filter.status = kept.length ? { $in: kept } : '__none__';
+    } else {
+      filter.status = '__none__';
+    }
   } else if (isTechnician(req.user)) {
     filter.status = 'requested';
   }
+  const patientUser = isPatient(req.user);
   // A patient sees their own endorsed cases only. Set last so nothing in the query string can widen it.
   const patientScope = () => {
     filter.patientId = String(req.user.patientId || '').trim() || '__none__';
@@ -194,21 +215,34 @@ exports.listCases = catchAsync(async (req, res) => {
   };
   if (q) {
     const re = new RegExp(escapeRegex(q), 'i');
-    filter.$or = [
-      { caseId: re },
-      { patientId: re },
-      { patientName: re },
-      { firstName: re },
-      { middleName: re },
-      { lastName: re },
-      { createdByName: re },
-      { diagnosis: re },
-      { reportText: re },
-      { history: re },
-    ];
+    // Patients may only search fields they are allowed to see, never hidden remarks/Thinking/history/diagnosis.
+    filter.$or = patientUser
+      ? [
+          { caseId: re },
+          { patientName: re },
+          { firstName: re },
+          { middleName: re },
+          { lastName: re },
+          { view: re },
+        ]
+      : [
+          { caseId: re },
+          { patientId: re },
+          { patientName: re },
+          { firstName: re },
+          { middleName: re },
+          { lastName: re },
+          { createdByName: re },
+          { diagnosis: re },
+          { reportText: re },
+          { history: re },
+        ];
   }
 
-  if (isPatient(req.user)) patientScope();
+  if (patientUser) patientScope();
+
+  const allowedSorts = patientUser ? PATIENT_SORT_FIELDS : STAFF_SORT_FIELDS;
+  const sortBy = allowedSorts.has(rawSortBy) ? rawSortBy : 'createdAt';
 
   // Cosmos DB can't sort by indexed fields the index doesn't cover reliably;
   // do an in-memory sort to be safe across all fields.
@@ -263,6 +297,23 @@ exports.createCase = catchAsync(async (req, res, next) => {
     return next(ApiError.badRequest('First name and last name are required.'));
   }
 
+  const sexValue = ['Female', 'Male', 'Other'].includes(sex) ? sex : '';
+  const userId = req.user.userId;
+  const userName = req.user.name;
+  const requestCaseId = String(req.body.requestCaseId || '').trim();
+
+  // Validate open request and check-in BEFORE uploading the film to GridFS so
+  // rejected requests never leave orphaned images behind.
+  let open = null;
+  if (requestCaseId) {
+    open = await Case.findOne({ caseId: requestCaseId, status: 'requested' });
+    if (!open) return next(ApiError.badRequest('That X-ray request is not open.'));
+    const { arrivalComplete } = await radiologyRequest();
+    if (!arrivalComplete(open.arrival)) {
+      return next(ApiError.badRequest('Check the patient in before registering the film.'));
+    }
+  }
+
   let film;
   try {
     film = prepareFilm(req.file);
@@ -279,89 +330,101 @@ exports.createCase = catchAsync(async (req, res, next) => {
   });
   const imageId = up.id;
 
-  const sexValue = ['Female', 'Male', 'Other'].includes(sex) ? sex : '';
-  const userId = req.user.userId;
-  const userName = req.user.name;
-  const requestCaseId = String(req.body.requestCaseId || '').trim();
   if (requestCaseId) {
-    const open = await Case.findOne({ caseId: requestCaseId, status: 'requested' });
-    if (!open) return next(ApiError.badRequest('That X-ray request is not open.'));
-    const { arrivalComplete } = await radiologyRequest();
-    if (!arrivalComplete(open.arrival)) {
-      return next(ApiError.badRequest('Check the patient in before registering the film.'));
-    }
     let tmpPath = '';
     try {
-      open.imageId = imageId;
-      open.registeredAt = new Date();
-      Object.assign(open, filmFields(film));
-      open.imageFilename = film.filename;
-      open.imageContentType = film.contentType;
-      open.imageSize = film.size;
-      open.createdBy = userId;
-      open.createdByName = userName;
-      if (history) open.history = history;
-      markGenerating(open);
-      tmpPath = writeAnalysisFile(open, film.buffer);
-      await open.save();
-      await addAuditLog(userId, 'CASE_CREATED', `Registered film for request ${open.caseId}`, open.caseId, null, 'pending');
-      notifyQuiet(notes.onFilmRegistered(open.caseId));
-      enqueueAnalysis(open, userId, tmpPath);
-    } catch (err) {
-      if (tmpPath) {
-        try { fs.unlinkSync(tmpPath); } catch (_) { /* ignore */ }
+      const filmMeta = filmFields(film);
+      const patch = {
+        ...filmMeta,
+        imageId,
+        registeredAt: new Date(),
+        imageFilename: film.filename,
+        imageContentType: film.contentType,
+        imageSize: film.size,
+        createdBy: userId,
+        createdByName: userName,
+        status: 'pending',
+        analysisState: 'running',
+        diagnosis: 'Generating report…',
+      };
+      if (history) patch.history = history;
+      tmpPath = await writeAnalysisFile(patch, film.buffer);
+      const claimed = await Case.findOneAndUpdate(
+        { caseId: requestCaseId, status: 'requested' },
+        { $set: patch },
+        { new: true }
+      );
+      if (!claimed) {
+        await fs.promises.unlink(tmpPath).catch(() => {});
+        await deleteGridFile(imageId);
+        return next(ApiError.badRequest('That X-ray request is no longer open.'));
       }
+      await addAuditLog(userId, 'CASE_CREATED', `Registered film for request ${claimed.caseId}`, claimed.caseId, null, 'pending');
+      notifyQuiet(notes.onFilmRegistered(claimed.caseId));
+      enqueueAnalysis(claimed, userId, tmpPath);
+      return res.status(201).json({
+        success: true,
+        analysing: true,
+        case: toPublicCase(claimed, publicCaseOpts(req, claimed)),
+      });
+    } catch (err) {
+      if (tmpPath) await fs.promises.unlink(tmpPath).catch(() => {});
+      await deleteGridFile(imageId);
       await restoreOpenRequest(requestCaseId);
       return next(ApiError.badRequest(err.message || 'The film was not saved. The request is still open.'));
     }
-    return res.status(201).json({
-      success: true,
-      analysing: true,
-      case: toPublicCase(open, publicCaseOpts(req, open)),
-    });
   }
 
   const caseId = newCaseId();
 
-  await upsertPatientFromCase({
-    patientId,
-    firstName: names.firstName,
-    middleName: names.middleName,
-    lastName: names.lastName,
-    patientName: names.name,
-    age: age || '',
-    sex: sexValue,
-    history: history || '',
-  });
+  let doc;
+  let tmpPath = '';
+  try {
+    await upsertPatientFromCase({
+      patientId,
+      firstName: names.firstName,
+      middleName: names.middleName,
+      lastName: names.lastName,
+      patientName: names.name,
+      age: age || '',
+      sex: sexValue,
+      history: history || '',
+    });
 
-  const doc = await Case.create({
-    caseId,
-    patientId,
-    firstName: names.firstName,
-    middleName: names.middleName,
-    lastName: names.lastName,
-    patientName: names.name,
-    age: age || '',
-    sex: sexValue,
-    history: history || '',
-    diagnosis: 'Generating report…',
-    diagnosisSource: '',
-    reportText: '',
-    findings: [],
-    status: 'pending',
-    analysisState: 'running',
-    editLog: [],
-    createdBy: userId,
-    createdByName: userName,
-    registeredAt: new Date(),
-    ...filmFields(film),
-    imageId,
-    imageFilename: film.filename,
-    imageContentType: film.contentType,
-    imageSize: film.size,
-    aiProvider: '',
-    aiModel: '',
-  });
+    doc = await Case.create({
+      caseId,
+      patientId,
+      firstName: names.firstName,
+      middleName: names.middleName,
+      lastName: names.lastName,
+      patientName: names.name,
+      age: age || '',
+      sex: sexValue,
+      history: history || '',
+      diagnosis: 'Generating report…',
+      diagnosisSource: '',
+      reportText: '',
+      findings: [],
+      status: 'pending',
+      analysisState: 'running',
+      editLog: [],
+      createdBy: userId,
+      createdByName: userName,
+      registeredAt: new Date(),
+      ...filmFields(film),
+      imageId,
+      imageFilename: film.filename,
+      imageContentType: film.contentType,
+      imageSize: film.size,
+      aiProvider: '',
+      aiModel: '',
+    });
+    tmpPath = await writeAnalysisFile(doc, film.buffer);
+  } catch (err) {
+    if (tmpPath) await fs.promises.unlink(tmpPath).catch(() => {});
+    if (!doc) await deleteGridFile(imageId);
+    throw err;
+  }
 
   await addAuditLog(
     userId,
@@ -372,7 +435,7 @@ exports.createCase = catchAsync(async (req, res, next) => {
     'pending'
   );
   notifyQuiet(notes.onFilmRegistered(caseId));
-  await queueAnalysis(doc, userId, film.buffer);
+  enqueueAnalysis(doc, userId, tmpPath);
 
   res.status(201).json({
     success: true,
@@ -387,10 +450,10 @@ function markGenerating(doc) {
   doc.diagnosis = 'Generating report…';
 }
 
-function writeAnalysisFile(doc, fileBuffer) {
+async function writeAnalysisFile(doc, fileBuffer) {
   const ext = path.extname(doc.imageFilename || '') || '.jpg';
-  const tmpPath = path.join(UPLOAD_DIR, `${Date.now()}-${Math.random().toString(36).slice(2, 8)}${ext}`);
-  fs.writeFileSync(tmpPath, fileBuffer);
+  const tmpPath = path.join(UPLOAD_DIR, `${Date.now()}-${crypto.randomBytes(4).toString('hex')}${ext}`);
+  await fs.promises.writeFile(tmpPath, fileBuffer);
   return tmpPath;
 }
 
@@ -400,7 +463,7 @@ function enqueueAnalysis(doc, userId, tmpPath) {
   const age = doc.age;
   const sex = doc.sex;
   const history = doc.history;
-  const aiModel = process.env.AI_MODEL_PATH || '/Users/PHY/CURV-mlx';
+  const aiModel = process.env.AI_MODEL_PATH || 'CURV-mlx';
   setImmediate(() => {
     finishAnalysis({ caseId, tmpPath, patientId, age, sex, history, userId, aiModel })
       .catch((err) => console.error('[createCase] background analysis failed:', err));
@@ -434,10 +497,16 @@ async function restoreOpenRequest(requestCaseId) {
   });
 }
 
-function queueAnalysis(doc, userId, fileBuffer) {
+async function queueAnalysis(doc, userId, fileBuffer) {
   markGenerating(doc);
-  const tmpPath = writeAnalysisFile(doc, fileBuffer);
-  return doc.save().then(() => enqueueAnalysis(doc, userId, tmpPath));
+  const tmpPath = await writeAnalysisFile(doc, fileBuffer);
+  try {
+    await doc.save();
+  } catch (err) {
+    await fs.promises.unlink(tmpPath).catch(() => {});
+    throw err;
+  }
+  enqueueAnalysis(doc, userId, tmpPath);
 }
 
 exports.availability = catchAsync(async (req, res, next) => {
@@ -560,30 +629,49 @@ exports.analyzeCase = catchAsync(async (req, res, next) => {
 
   // Answer before reading the film. A 10 MB GridFS download was holding this
   // request open, so Re-run AI looked like it did nothing.
-  c.status = 'pending';
-  c.analysisState = 'running';
-  c.boxesState = '';
-  c.findings = [];
-  c.findingTags = [];
-  c.comment = '';
-  c.measurements = [];
-  c.diagnosis = 'Generating report…';
-  await c.save();
+  // Atomic claim prevents two concurrent clicks from spawning duplicate runs.
+  const staleBefore = new Date(Date.now() - 3 * 60 * 1000);
+  const claimed = await Case.findOneAndUpdate(
+    {
+      _id: c._id,
+      status: { $ne: 'finalized' },
+      $or: [
+        { analysisState: { $ne: 'running' } },
+        { updatedAt: { $lt: staleBefore } },
+      ],
+    },
+    {
+      $set: {
+        status: 'pending',
+        analysisState: 'running',
+        boxesState: '',
+        findings: [],
+        findingTags: [],
+        comment: '',
+        measurements: [],
+        diagnosis: 'Generating report…',
+      },
+    },
+    { new: true }
+  );
+  if (!claimed) {
+    return res.json({ success: true, analysing: true, case: toPublicCase(c, publicCaseOpts(req, c)) });
+  }
 
-  const caseId = c.caseId;
-  const imageId = c.imageId;
-  const imageFilename = c.imageFilename;
-  const patientId = c.patientId;
-  const age = c.age;
-  const sex = c.sex;
-  const history = c.history;
+  const caseId = claimed.caseId;
+  const imageId = claimed.imageId;
+  const imageFilename = claimed.imageFilename;
+  const patientId = claimed.patientId;
+  const age = claimed.age;
+  const sex = claimed.sex;
+  const history = claimed.history;
   const userId = req.user.userId;
-  const aiModel = process.env.AI_MODEL_PATH || '/Users/PHY/CURV-mlx';
+  const aiModel = process.env.AI_MODEL_PATH || 'CURV-mlx';
 
   res.json({
     success: true,
     analysing: true,
-    case: toPublicCase(c, publicCaseOpts(req, c)),
+    case: toPublicCase(claimed, publicCaseOpts(req, claimed)),
   });
 
   setImmediate(() => {
@@ -607,8 +695,8 @@ async function runStoredAnalysis({ caseId, imageId, imageFilename, patientId, ag
     const image = await downloadImage(imageId);
     if (!image?.buffer) throw new Error('Could not load the stored X-ray.');
     const ext = path.extname(imageFilename || '') || '.png';
-    tmpPath = path.join(UPLOAD_DIR, `${Date.now()}-${Math.random().toString(36).slice(2, 8)}${ext}`);
-    fs.writeFileSync(tmpPath, image.buffer);
+    tmpPath = path.join(UPLOAD_DIR, `${Date.now()}-${crypto.randomBytes(4).toString('hex')}${ext}`);
+    await fs.promises.writeFile(tmpPath, image.buffer);
     await finishAnalysis({
       caseId,
       tmpPath,
@@ -621,31 +709,40 @@ async function runStoredAnalysis({ caseId, imageId, imageFilename, patientId, ag
     });
   } catch (err) {
     console.error('[analyzeCase] could not start from the stored film:', err.message);
-    try { if (tmpPath) fs.unlinkSync(tmpPath); } catch (_) { /* ignore */ }
-    const doc = await Case.findOne({ caseId });
-    if (!doc || doc.status === 'finalized') return;
-    doc.reportText = `[AI analysis unavailable: ${err.message}]\n\nA clinician should review the uploaded image and complete this report.`;
-    doc.diagnosis = 'Report needs a manual draft';
-    doc.status = 'pending_approve';
-    doc.analysisState = 'done';
-    await doc.save().catch((err2) => console.error('[analyzeCase] could not clear the stuck run:', err2.message));
+    if (tmpPath) await fs.promises.unlink(tmpPath).catch(() => {});
+    await Case.updateOne(
+      { caseId, status: { $ne: 'finalized' } },
+      {
+        $set: {
+          reportText: `[AI analysis unavailable: ${err.message}]\n\nA clinician should review the uploaded image and complete this report.`,
+          diagnosis: 'Report needs a manual draft',
+          status: 'pending_approve',
+          analysisState: 'done',
+        },
+      }
+    ).catch((err2) => console.error('[analyzeCase] could not clear the stuck run:', err2.message));
   }
 }
 
 function mapAiFindings(aiFindings, reportText) {
-  return (aiFindings || []).map((f, idx) => ({
-    _id: f._id || `ai-${Date.now()}-${idx}`,
-    id: f.id || `ai-${idx}`,
-    label: f.label || 'AI finding',
-    confidence: typeof f.confidence === 'number' ? f.confidence : 0.5,
-    bbox: Array.isArray(f.bbox) && f.bbox.length === 4 ? f.bbox : [10, 10, 20, 20],
-    location: f.location || '',
-    size: f.size || '',
-    pattern: f.pattern || 'Other',
-    sentence: f.sentence || (reportText ? reportText.slice(0, 240) : ''),
-    status: f.status || 'pending',
-    source: f.source || 'AI',
-  }));
+  return (aiFindings || []).map((f, idx) => {
+    const mapped = {
+      id: f.id || `ai-${idx}`,
+      label: f.label || 'AI finding',
+      confidence: typeof f.confidence === 'number' ? f.confidence : 0.5,
+      bbox: Array.isArray(f.bbox) && f.bbox.length === 4 ? f.bbox : [10, 10, 20, 20],
+      location: f.location || '',
+      size: f.size || '',
+      pattern: f.pattern || 'Other',
+      sentence: f.sentence || (reportText ? reportText.slice(0, 240) : ''),
+      status: f.status || 'pending',
+      source: f.source || 'AI',
+    };
+    if (f._id && mongoose.Types.ObjectId.isValid(String(f._id))) {
+      mapped._id = f._id;
+    }
+    return mapped;
+  });
 }
 
 async function finishAnalysis({ caseId, tmpPath, patientId, age, sex, history, userId, aiModel }) {
@@ -662,13 +759,13 @@ async function finishAnalysis({ caseId, tmpPath, patientId, age, sex, history, u
     });
     reportText = aiResult.report || aiResult.reportText || '';
     aiFindings = Array.isArray(aiResult.findings) ? aiResult.findings : [];
-    await addAuditLog(userId, 'AI_ANALYZED', `Middleware analysed X-ray for ${patientId} (${aiFindings.length} findings)`);
+    await addAuditLog(userId, 'AI_ANALYZED', `Middleware analysed X-ray for ${patientId} (${aiFindings.length} findings)`, caseId);
   } catch (err) {
     aiError = err.message;
     console.warn('AI middleware call failed:', err.message);
     reportText = `[AI analysis unavailable: ${err.message}]\n\nA clinician should review the uploaded image and complete this report.`;
   } finally {
-    try { fs.unlinkSync(tmpPath); } catch (_) { /* ignore */ }
+    if (tmpPath) await fs.promises.unlink(tmpPath).catch(() => {});
   }
 
   const c = await Case.findOne({ caseId });
@@ -762,7 +859,7 @@ async function placeFilmBoxes(c, userId) {
   // Targeted update, so a Second Reader answer saved while boxes were being placed is kept.
   await Case.updateOne({ caseId }, { $set: patch });
   if (boxes.length && !stale) {
-    await addAuditLog(userId, 'CASE_UPDATED', `Azure AI placed ${boxes.length} film boxes for ${caseId}`);
+    await addAuditLog(userId, 'CASE_UPDATED', `Azure AI placed ${boxes.length} film boxes for ${caseId}`, caseId);
   }
 }
 
@@ -882,6 +979,12 @@ exports.updateCase = catchAsync(async (req, res, next) => {
 exports.finalizeCase = catchAsync(async (req, res, next) => {
   const c = await findCaseByAnyId(req.params.id);
   if (!c) return next(ApiError.notFound(`Case ${req.params.id} not found`));
+  if (c.status === 'requested') {
+    return next(ApiError.badRequest('A requested exam cannot be endorsed before a film is registered.'));
+  }
+  if (c.status === 'finalized') {
+    return next(ApiError.badRequest('This report is already endorsed.'));
+  }
   if (c.analysisState === 'running') {
     return next(ApiError.badRequest('The report is still generating.'));
   }
@@ -950,7 +1053,7 @@ exports.createShareLink = catchAsync(async (req, res, next) => {
   res.json({
     success: true,
     token: c.shareToken,
-    case: toPublicCase(c, { includeShareToken: true }),
+    case: toPublicCase(c, publicCaseOpts(req, c)),
   });
 });
 
@@ -965,7 +1068,7 @@ exports.revokeShareLink = catchAsync(async (req, res, next) => {
     `Revoked the share link for ${c.caseId || c._id}`,
     c.caseId || String(c._id)
   );
-  res.json({ success: true, case: toPublicCase(c, { includeShareToken: true }) });
+  res.json({ success: true, case: toPublicCase(c, publicCaseOpts(req, c)) });
 });
 
 async function findSharedCase(token) {
@@ -977,7 +1080,19 @@ async function findSharedCase(token) {
 exports.getSharedCase = catchAsync(async (req, res, next) => {
   const c = await findSharedCase(req.params.token);
   if (!c) return next(ApiError.notFound('This share link is invalid or has been turned off.'));
-  const pub = toPublicCase(c);
+  const pub = toPublicCase(c, { stripProvenance: true });
+  const safeFindings = (Array.isArray(pub.findings) ? pub.findings : []).map((f) => ({
+    _id: f._id,
+    label: f.label || '',
+    bbox: Array.isArray(f.bbox) ? f.bbox : [],
+    location: f.location || '',
+    size: f.size || '',
+    pattern: f.pattern || 'Other',
+    sentence: f.sentence || '',
+    status: f.status || 'pending',
+    severity: f.severity || '',
+    tagKey: f.tagKey || '',
+  }));
   res.json({
     success: true,
     case: {
@@ -992,8 +1107,7 @@ exports.getSharedCase = catchAsync(async (req, res, next) => {
       history: pub.history,
       diagnosis: pub.diagnosis,
       reportText: pub.reportText,
-      remarks: pub.remarks,
-      findings: pub.findings,
+      findings: safeFindings,
       findingTags: pub.findingTags,
       comment: pub.comment,
       view: pub.view,
@@ -1072,37 +1186,47 @@ exports.streamImage = catchAsync(async (req, res, next) => {
   try { oid = new mongoose.Types.ObjectId(req.params.id); }
   catch (_) { return next(ApiError.badRequest('Invalid image id.')); }
 
-  // A patient may open only the film on one of their own endorsed reports (the View X-ray modal).
-  if (isPatient(req.user)) {
-    const patientId = String(req.user.patientId || '').trim();
-    const own = patientId
-      ? await Case.findOne({
+  // Role-based film access (skipped when called via streamSharedImage where req.user is unset).
+  if (req.user) {
+    if (isTechnician(req.user)) {
+      return next(ApiError.forbidden('Technicians cannot view diagnostic films.'));
+    }
+    if (isReferringDoctor(req.user)) {
+      const allowed = await Case.findOne({
         imageId: oid,
-        patientId,
         status: 'finalized',
         ...OWNED,
-      }).select('caseId').lean()
-      : null;
-    if (!own) return next(ApiError.forbidden('Patients can only open the X-ray on their own endorsed reports.'));
+      }).select('caseId').lean();
+      if (!allowed) {
+        return next(ApiError.forbidden('Doctors can only view films on endorsed reports.'));
+      }
+    }
+    // A patient may open only the film on one of their own endorsed reports (the View X-ray modal).
+    if (isPatient(req.user)) {
+      const patientId = String(req.user.patientId || '').trim();
+      const own = patientId
+        ? await Case.findOne({
+          imageId: oid,
+          patientId,
+          status: 'finalized',
+          ...OWNED,
+        }).select('caseId').lean()
+        : null;
+      if (!own) return next(ApiError.forbidden('Patients can only open the X-ray on their own endorsed reports.'));
+    }
   }
 
-  const db = mongoose.connection.db;
-  // Express writes to `images`; the old FastAPI middleware wrote to `fs`.
-  for (const name of ['images', 'fs']) {
-    const file = await db.collection(`${name}.files`).findOne({ _id: oid });
-    if (!file) continue;
-    const image = await downloadImage(req.params.id);
-    if (!image?.buffer) continue;
-    res.set('Content-Type', image.contentType || file.contentType || 'image/jpeg');
-    res.set('Content-Length', image.buffer.length);
-    res.set('Cache-Control', 'private, max-age=86400');
-    if ((image.rowScale && image.rowScale !== 1) || (image.colScale && image.colScale !== 1)) {
-      res.set('X-Pixel-Scale', `${image.rowScale},${image.colScale}`);
-      res.set('Access-Control-Expose-Headers', 'X-Pixel-Scale');
-    }
-    return res.end(image.buffer);
+  const image = await downloadImage(req.params.id);
+  if (!image?.buffer) return next(ApiError.notFound('Image not found.'));
+
+  res.set('Content-Type', image.contentType || 'image/jpeg');
+  res.set('Content-Length', image.buffer.length);
+  res.set('Cache-Control', 'private, max-age=86400');
+  if ((image.rowScale && image.rowScale !== 1) || (image.colScale && image.colScale !== 1)) {
+    res.set('X-Pixel-Scale', `${image.rowScale},${image.colScale}`);
+    res.set('Access-Control-Expose-Headers', 'X-Pixel-Scale');
   }
-  return next(ApiError.notFound('Image not found.'));
+  return res.end(image.buffer);
 });
 
 // ---------------------------------------------------------------------------
@@ -1153,20 +1277,29 @@ exports.summariseFindings = catchAsync(async (req, res, next) => {
     return next(ApiError.badRequest('Azure AI did not return any boxes for this report.'));
   }
 
-  c.findings = mergeTagBoxes(c.findings, tags, findings);
-  c.boxesState = 'done';
-  await c.save();
+  const merged = mergeTagBoxes(c.findings, tags, findings);
+  const patch = { findings: merged, boxesState: 'done' };
+  if (tags.length) patch.findingTags = tags;
+  if (c.comment) patch.comment = c.comment;
+  const updated = await Case.findOneAndUpdate(
+    { _id: c._id, status: { $ne: 'finalized' } },
+    { $set: patch },
+    { new: true }
+  );
+  if (!updated) {
+    return next(ApiError.badRequest('This case was finalized while boxes were being placed.'));
+  }
 
   await addAuditLog(
     req.user.userId,
     'CASE_UPDATED',
-    `Azure AI summarised ${findings.length} findings for ${c.caseId || c._id}`,
-    c.caseId || String(c._id)
+    `Azure AI summarised ${findings.length} findings for ${updated.caseId || updated._id}`,
+    updated.caseId || String(updated._id)
   );
 
   res.json({
     success: true,
-    case: toPublicCase(c),
+    case: toPublicCase(updated, publicCaseOpts(req, updated)),
   });
 });
 
@@ -1191,8 +1324,9 @@ exports.reasonCase = catchAsync(async (req, res, next) => {
     return next(ApiError.badRequest(err.message));
   }
 
-  c.historyAnalysis = { ...analysis, generatedAt: new Date().toISOString() };
-  await c.save();
+  const historyAnalysis = { ...analysis, generatedAt: new Date().toISOString() };
+  await Case.updateOne({ _id: c._id }, { $set: { historyAnalysis } });
+  c.historyAnalysis = historyAnalysis;
 
   await addAuditLog(
     req.user.userId,
@@ -1250,6 +1384,8 @@ exports.secondOpinionCase = catchAsync(async (req, res, next) => {
     $set: { fusionResult, secondOpinionState: 'done', secondOpinionError: '' },
   });
   c.fusionResult = fusionResult;
+  c.secondOpinionState = 'done';
+  c.secondOpinionError = '';
 
   await addAuditLog(
     req.user.userId,
@@ -1326,10 +1462,10 @@ exports.summariseDiagnosis = catchAsync(async (req, res, next) => {
     return next(ApiError.badRequest('The report is still generating.'));
   }
   if (!clinicianEdited(c)) {
-    return res.json({ success: true, reused: true, case: toPublicCase(c) });
+    return res.json({ success: true, reused: true, case: toPublicCase(c, publicCaseOpts(req, c)) });
   }
   if (c.diagnosisSource === 'azure' && String(c.diagnosis || '').trim() && !azureFindings.needsAzureDiagnosis(c)) {
-    return res.json({ success: true, reused: true, case: toPublicCase(c) });
+    return res.json({ success: true, reused: true, case: toPublicCase(c, publicCaseOpts(req, c)) });
   }
 
   let diagnosis;
@@ -1339,9 +1475,9 @@ exports.summariseDiagnosis = catchAsync(async (req, res, next) => {
     return next(ApiError.badRequest(err.message));
   }
 
+  await Case.updateOne({ _id: c._id }, { $set: { diagnosis, diagnosisSource: 'azure' } });
   c.diagnosis = diagnosis;
   c.diagnosisSource = 'azure';
-  await c.save();
 
   await addAuditLog(
     req.user.userId,
@@ -1350,5 +1486,5 @@ exports.summariseDiagnosis = catchAsync(async (req, res, next) => {
     c.caseId || String(c._id)
   );
 
-  res.json({ success: true, case: toPublicCase(c) });
+  res.json({ success: true, case: toPublicCase(c, publicCaseOpts(req, c)) });
 });

@@ -1,10 +1,11 @@
 // utils/aiService.js
-// Forward uploaded X-ray to the FastAPI middleware (~/Desktop/fyp/middleware.py)
+// Forward uploaded X-ray to the FastAPI middleware (middleware.py)
 // which handles: scratch-file write -> mlx_vlm server -> report text.
 // We pass the file bytes back to the middleware so it can re-stream them to the
 // AI server — this keeps the Node backend thin and avoids duplicating logic.
 
 const fs = require('fs');
+const path = require('path');
 
 const AI_BASE_URL = process.env.AI_BASE_URL || 'http://localhost:8001';
 
@@ -13,18 +14,24 @@ const AI_BASE_URL = process.env.AI_BASE_URL || 'http://localhost:8001';
  * Chart fields are still posted so the call shape stays stable; CURV does not use them.
  * @param {{ imagePath: string, patientId?: string, age?: string, sex?: string, history?: string }} opts
  * @returns {Promise<{report: string, findings: Array<object>}>}
- *   The AI middleware returns both the report text AND a list of structured
- *   findings (label, bbox, confidence, location, size, pattern).
  */
 async function analyzeXray({ imagePath, patientId, age, sex, history }) {
-  if (!fs.existsSync(imagePath)) {
+  let fileBuffer;
+  try {
+    fileBuffer = await fs.promises.readFile(imagePath);
+  } catch {
     throw new Error(`AI service: image not found at ${imagePath}`);
   }
 
-  // Node 22+ exposes File / FormData / Blob globally, so no extra deps needed.
-  const fileBuffer = fs.readFileSync(imagePath);
-  const filename = imagePath.split('/').pop() || 'xray.jpg';
-  const mime = filename.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg';
+  const filename = path.basename(imagePath) || 'xray.jpg';
+  const ext = path.extname(filename).toLowerCase();
+  const mime = ext === '.png'
+    ? 'image/png'
+    : ext === '.webp'
+      ? 'image/webp'
+      : ext === '.dcm'
+        ? 'application/dicom'
+        : 'image/jpeg';
 
   const blob = new Blob([fileBuffer], { type: mime });
   const form = new FormData();
@@ -34,8 +41,13 @@ async function analyzeXray({ imagePath, patientId, age, sex, history }) {
   form.append('sex', sex || '');
   form.append('history', history || '');
 
+  const headers = {};
+  const secret = String(process.env.MIDDLEWARE_SECRET || '').trim();
+  if (secret) headers['X-Middleware-Secret'] = secret;
+
   const res = await fetch(`${AI_BASE_URL}/analyze`, {
     method: 'POST',
+    headers,
     body: form,
     signal: AbortSignal.timeout(180_000),
   });

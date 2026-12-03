@@ -90,7 +90,10 @@ function openCase(caseId) {
   setPage("case");
 }
 
-export async function renderPatientsPage({ target }) {
+let activePatientsWatch = null;
+let activeBookingKeys = null;
+
+export async function renderPatientsPage({ target, signal } = {}) {
   let q = state.query?.q || "";
   let patients = [];
   let loading = true;
@@ -103,10 +106,13 @@ export async function renderPatientsPage({ target }) {
   target._patientGen = (target._patientGen || 0) + 1;
   const gen = target._patientGen;
 
+  activePatientsWatch?.abort();
   if (target._stopCaseWatch) target._stopCaseWatch();
   const watch = new AbortController();
+  activePatientsWatch = watch;
   target._stopCaseWatch = () => watch.abort();
-  window.addEventListener(CASES_CHANGED, () => refresh(), { signal: watch.signal });
+  signal?.addEventListener("abort", () => watch.abort(), { once: true });
+  window.addEventListener(CASES_CHANGED, () => { if (!watch.signal.aborted) refresh(); }, { signal: watch.signal });
 
   function deleteSelected() {
     const ids = [...selected];
@@ -122,22 +128,26 @@ export async function renderPatientsPage({ target }) {
       .catch((err) => toast(err.message || "Could not delete the selected patients."));
   }
 
+  let refreshSeq = 0;
+
   async function refresh() {
     if (target._patientGen !== gen) return;
+    const seq = ++refreshSeq;
     loading = true;
     error = "";
     render();
     try {
       const data = await api.listPatients({ q });
-      if (target._patientGen !== gen) return;
+      if (target._patientGen !== gen || seq !== refreshSeq) return;
       patients = data.patients || [];
       for (const id of [...selected]) {
         if (!patients.some((p) => p.patientId === id)) selected.delete(id);
       }
     } catch (err) {
+      if (seq !== refreshSeq) return;
       error = err.message;
     } finally {
-      if (target._patientGen !== gen) return;
+      if (target._patientGen !== gen || seq !== refreshSeq) return;
       loading = false;
       render();
     }
@@ -324,7 +334,7 @@ export async function renderPatientsPage({ target }) {
   await refresh();
 }
 
-export async function renderPatientPage({ target, patientId: givenId = "", embedded = false } = {}) {
+export async function renderPatientPage({ target, patientId: givenId = "", embedded = false, signal } = {}) {
   const patientId = givenId || state.selectedPatientId;
   let patient = null;
   let cases = [];
@@ -436,10 +446,16 @@ export async function renderPatientPage({ target, patientId: givenId = "", embed
 
   if (chartWindowListener) window.removeEventListener("message", chartWindowListener);
   chartWindowListener = (e) => {
-    if (e.origin && e.origin !== window.location.origin) return;
+    if (e.origin !== window.location.origin) return;
     if (e.data?.type === PATIENT_UPDATED) chartSaved(e.data.patient);
   };
   window.addEventListener("message", chartWindowListener);
+  signal?.addEventListener("abort", () => {
+    if (chartWindowListener) {
+      window.removeEventListener("message", chartWindowListener);
+      chartWindowListener = null;
+    }
+  }, { once: true });
 
   function chartFindingsBlock(c) {
     const when = c.finalizedAt || c.createdAt;
@@ -520,7 +536,9 @@ export async function renderPatientPage({ target, patientId: givenId = "", embed
     return urgencyChoice && slot.status === "full";
   }
 
+  let slotReqSeq = 0;
   async function loadSlots() {
+    const reqId = ++slotReqSeq;
     const year = bookCursor.getFullYear();
     const month = bookCursor.getMonth();
     const from = dayKey(new Date(year, month, 1));
@@ -530,17 +548,20 @@ export async function renderPatientPage({ target, patientId: givenId = "", embed
     paint();
     try {
       const data = await api.xrayAvailability(from, to);
-      if (bookCursor.getFullYear() !== year || bookCursor.getMonth() !== month) return;
+      if (reqId !== slotReqSeq || bookCursor.getFullYear() !== year || bookCursor.getMonth() !== month) return;
       slotDays = Object.fromEntries((data.days || []).map((d) => [d.day, d]));
       slotQuota = { daily: data.dailyQuota, perSlot: data.slotCapacity, minutes: data.slotMinutes };
       const chosen = slotDays[bookedDay];
       if (chosen && !dayCanTakeBooking(chosen)) bookedDay = "";
       if (bookedTime && !slotDays[bookedDay]?.slots.some((s) => s.time === bookedTime && timeCanTakeBooking(s))) bookedTime = "";
     } catch (err) {
+      if (reqId !== slotReqSeq) return;
       slotsError = err.message || "Could not load availability.";
     } finally {
-      slotsLoading = false;
-      paint();
+      if (reqId === slotReqSeq) {
+        slotsLoading = false;
+        paint();
+      }
     }
   }
 
@@ -553,6 +574,25 @@ export async function renderPatientPage({ target, patientId: givenId = "", embed
     bookCursor = new Date();
     loadSlots();
   }
+
+  function closeBooking() {
+    if (busy) return;
+    booking = false;
+    paint();
+  }
+
+  activeBookingKeys?.abort();
+  if (target._stopBookingKeys) target._stopBookingKeys();
+  const bookingKeys = new AbortController();
+  activeBookingKeys = bookingKeys;
+  target._stopBookingKeys = () => bookingKeys.abort();
+  signal?.addEventListener("abort", () => bookingKeys.abort(), { once: true });
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || !booking || busy) return;
+    if (!stillHere() || !document.getElementById("book-xray")) return;
+    e.preventDefault();
+    closeBooking();
+  }, { signal: bookingKeys.signal });
 
   function setUrgency(next) {
     urgencyChoice = next;
@@ -660,13 +700,21 @@ export async function renderPatientPage({ target, patientId: givenId = "", embed
     const legend = (cls, label) => el("span", { class: "inline-flex items-center gap-1" },
       el("span", { class: `inline-block h-3 w-3 rounded-sm border ${cls}` }), label);
     return el("section", { id: "book-xray", class: "max-h-[92vh] w-full max-w-2xl overflow-auto rounded border border-gray-300 bg-white p-4 shadow-2xl" },
-      el("div", { class: "flex flex-wrap items-center justify-between gap-2" },
+      el("div", { class: "sticky top-0 z-10 flex items-center justify-between gap-2 bg-white pb-2" },
         el("h2", { class: "text-sm font-bold" }, "Book chest X-ray"),
-        el("div", { class: "flex items-center gap-2 text-xs" },
-          el("button", { type: "button", class: "rounded border border-gray-300 px-2 py-1", disabled: slotsLoading, onClick: () => moveMonth(-1) }, "Prev"),
-          el("span", { class: "min-w-28 text-center font-semibold" }, bookCursor.toLocaleString(undefined, { month: "long", year: "numeric" })),
-          el("button", { type: "button", class: "rounded border border-gray-300 px-2 py-1", disabled: slotsLoading, onClick: () => moveMonth(1) }, "Next")
-        )
+        el("button", {
+          type: "button",
+          id: "close-booking",
+          class: "rounded border border-gray-400 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50",
+          "aria-label": "Close",
+          disabled: busy,
+          onClick: closeBooking,
+        }, "Close")
+      ),
+      el("div", { class: "flex items-center justify-end gap-2 text-xs" },
+        el("button", { type: "button", class: "rounded border border-gray-300 px-2 py-1", disabled: slotsLoading, onClick: () => moveMonth(-1) }, "Prev"),
+        el("span", { class: "min-w-28 text-center font-semibold" }, bookCursor.toLocaleString(undefined, { month: "long", year: "numeric" })),
+        el("button", { type: "button", class: "rounded border border-gray-300 px-2 py-1", disabled: slotsLoading, onClick: () => moveMonth(1) }, "Next")
       ),
       el("p", { class: "mt-2 text-xs text-slate-600" },
         "Drag the exam onto a day, or click the day, then choose a time.",
@@ -803,7 +851,7 @@ export async function renderPatientPage({ target, patientId: givenId = "", embed
             type: "button",
             class: "rounded border border-gray-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50",
             disabled: busy,
-            onClick: () => { booking = false; paint(); },
+            onClick: closeBooking,
           }, "Cancel"),
           el("button", {
             id: "confirm-booking",
@@ -966,6 +1014,7 @@ export async function renderPatientPage({ target, patientId: givenId = "", embed
                   el("h2", { class: "text-sm font-bold text-slate-900" }, "Lab test results"),
                   edit
                     ? el("textarea", {
+                        id: "patient-lab-results",
                         class: "input mt-2 h-14 resize-none text-sm",
                         rows: 2,
                         placeholder: "Lab results…",
@@ -976,6 +1025,7 @@ export async function renderPatientPage({ target, patientId: givenId = "", embed
                 edit ? el("label", { class: "flex shrink-0 items-center gap-2 rounded border border-gray-200 bg-white px-3 py-2 text-sm" },
                   el("span", { class: "shrink-0 font-bold text-slate-900" }, "Heart rate"),
                   el("input", {
+                    id: "patient-heart-rate",
                     class: "input",
                     placeholder: "e.g. 78 bpm",
                     value: heartRateDraft,
@@ -1040,7 +1090,7 @@ export async function renderPatientPage({ target, patientId: givenId = "", embed
                 role: "dialog",
                 "aria-modal": "true",
                 "aria-label": "Book chest X-ray",
-                onClick: (e) => { if (e.target === e.currentTarget) { booking = false; paint(); } },
+                onClick: (e) => { if (e.target === e.currentTarget) closeBooking(); },
               },
               bookingDialog()),
               cases.some((c) => c.status === "requested") && el("section", { class: "shrink-0 overflow-hidden rounded border border-gray-200 bg-white" },

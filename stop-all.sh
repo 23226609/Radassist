@@ -16,7 +16,7 @@
 
 set -u
 
-PROJECT_ROOT="/Users/PHY/Downloads/radassist-ai-frontend"
+PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LOG_DIR="$PROJECT_ROOT/.logs"
 PIDS_FILE="$PROJECT_ROOT/.logs/pids"
 UID_NUM="$(id -u)"
@@ -66,24 +66,15 @@ for p in 5173 5002 8001 8080; do
   fi
 done
 
-# 4. By process pattern — catches watchers / children that aren't port-bound.
+# 4. By process pattern — scoped to this project's commands so unrelated IDE/Node processes are never killed.
 pkill -9 -f "mlx_vlm.server"                     2>/dev/null || true
 pkill -9 -f "uvicorn middleware:app"             2>/dev/null || true
 pkill -9 -f "start_server.sh"                    2>/dev/null || true
 pkill -9 -f "start-all.sh"                       2>/dev/null || true
-pkill -9 -f "node.*server.js"                    2>/dev/null || true
-pkill -9 -f "backend/node_modules/.bin/nodemon"  2>/dev/null || true
-pkill -9 -f "vite"                               2>/dev/null || true
-pkill -9 -f "esbuild"                            2>/dev/null || true
+pkill -9 -f "$PROJECT_ROOT/backend/server.js"    2>/dev/null || true
+pkill -9 -f "$PROJECT_ROOT/backend/node_modules/.bin/nodemon" 2>/dev/null || true
+pkill -9 -f "$PROJECT_ROOT/node_modules/.bin/vite" 2>/dev/null || true
 
-sleep 2
-
-# 5. Last-resort sweep by basename.
-for name in mlx_vlm uvicorn node esbuild; do
-  pgrep -f "$name" 2>/dev/null | while read -r pid; do
-    kill -9 "$pid" 2>/dev/null || true
-  done
-done
 sleep 1
 
 echo ""

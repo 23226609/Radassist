@@ -158,12 +158,19 @@ for (const c of cases) {
   await test(`${cid}: reportText is clean (no JSON wrapper)`, async () => {
     const detail = await a.getCase(cid);
     const c2 = detail.case || detail;
-    const rt = c2.reportText || "";
-    // After unwrap, no leading JSON artifacts.
     const cleaned = unwrapLegacyReport(c2);
-    assert.ok(!cleaned.reportText.trim().startsWith("{"), `reportText still JSON-wrapped: ${cleaned.reportText.slice(0, 40)}`);
-    assert.ok(cleaned.reportText.length > 0, "reportText empty after unwrap");
-    console.log(`      reportText: ${cleaned.reportText.length} chars, starts: ${JSON.stringify(cleaned.reportText.slice(0, 50))}`);
+    const text = String(cleaned.reportText || "");
+    const status = String(c2.status || c.status || "");
+    // A requested booking has no report until a film is saved. An empty
+    // report there is expected. Drafts and endorsed reports still have to
+    // come back non-empty and unwrapped.
+    if (status === "requested" && !text.trim()) {
+      console.log(`      (requested case with no film yet — empty report is expected)`);
+      return;
+    }
+    assert.ok(!text.trim().startsWith("{"), `reportText still JSON-wrapped: ${text.slice(0, 40)}`);
+    assert.ok(text.length > 0, "reportText empty after unwrap");
+    console.log(`      reportText: ${text.length} chars, starts: ${JSON.stringify(text.slice(0, 50))}`);
   });
 
   await test(`${cid}: findings is an array`, async () => {

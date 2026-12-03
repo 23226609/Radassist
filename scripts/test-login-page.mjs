@@ -113,13 +113,29 @@ await test("typing a username and password and pressing Sign in works", async ()
   assert.deepEqual(logins[0], { username: "someone", password: "typed-password" });
 });
 
-await test("a wrong password shows the server's message and stays on the login page", async () => {
+await test("a wrong password shows the server's message, stays on the login page, and re-enables Sign in", async () => {
   loginResult = () => Object.assign(new Error("Invalid credentials."), { status: 401 });
   state.page = "login";
   renderLoginPage();
   await click(quick()[0]);
   assert.ok(app.querySelector("[role=alert]")?.textContent.includes("Invalid credentials."));
   assert.equal(state.page, "login");
+  const signIn = [...app.querySelectorAll("button")].find((b) => b.textContent.trim() === "Sign in");
+  assert.ok(signIn && !signIn.disabled, "Sign in button must be re-enabled after failure");
+  assert.ok(quick().every((b) => !b.disabled), "Quick-login buttons must be re-enabled after failure");
+});
+
+await test("the login screen does not offer a Register link", () => {
+  state.page = "login";
+  renderLoginPage();
+  const text = app.textContent.replace(/\s+/g, " ");
+  assert.ok(!/\bregister\b/i.test(text), "login page should not mention Register");
+  assert.ok(!/need an account/i.test(text), "login page should not invite signup");
+  const hop = [...app.querySelectorAll("a, button")].find((node) => {
+    const href = node.getAttribute("href") || "";
+    return /register/i.test(href) || /\bregister\b/i.test(node.textContent || "");
+  });
+  assert.equal(hop, undefined, "no control on the login page should open registration");
 });
 
 console.log("\n=== the Register screen ===");

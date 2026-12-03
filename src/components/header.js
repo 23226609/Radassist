@@ -11,8 +11,19 @@ import { stopReadAloud } from "./laySummary.js";
 
 let requestCount = 0;
 let requestPoll = null;
+let requestUserId = "";
 let unreadNote = 0;
 let notePoll = null;
+let noteUserId = "";
+
+export function stopHeaderPolls() {
+  if (requestPoll) { clearInterval(requestPoll); requestPoll = null; }
+  if (notePoll) { clearInterval(notePoll); notePoll = null; }
+  requestCount = 0;
+  unreadNote = 0;
+  requestUserId = "";
+  noteUserId = "";
+}
 
 function paintRequestCount() {
   const slot = document.getElementById("request-count");
@@ -25,16 +36,24 @@ function paintRequestCount() {
 
 function watchRequests() {
   if (!isTechnician(state.user)) return;
+  const uid = state.user?.userId || state.user?.username || "";
   const load = async () => {
     if (!isTechnician(state.user)) return;
     try {
       const data = await api.listCases({ status: "requested" });
+      if (!isTechnician(state.user)) return;
       requestCount = (data.cases || []).length;
       paintRequestCount();
     } catch { /* leave the last count */ }
   };
-  load();
-  if (!requestPoll) requestPoll = setInterval(load, 60000);
+  if (!requestPoll || requestUserId !== uid) {
+    requestUserId = uid;
+    load();
+    if (!requestPoll) {
+      requestPoll = setInterval(load, 60000);
+      if (requestPoll.unref) requestPoll.unref();
+    }
+  }
 }
 
 function paintNotificationCount() {
@@ -49,7 +68,10 @@ function paintNotificationCount() {
 
 export function refreshNotificationBell() {
   if (!state.user) return;
+  const expectedUser = state.user?.userId || state.user?.username || "";
   api.listNotifications({ page: 1, limit: 1 }).then((data) => {
+    const currentUser = state.user?.userId || state.user?.username || "";
+    if (!state.user || currentUser !== expectedUser) return;
     unreadNote = Number(data?.unread) || 0;
     paintNotificationCount();
   }).catch(() => { /* leave the last count */ });
@@ -57,10 +79,14 @@ export function refreshNotificationBell() {
 
 function watchNotifications() {
   if (!state.user) return;
-  refreshNotificationBell();
-  if (!notePoll) {
-    notePoll = setInterval(refreshNotificationBell, 60000);
-    if (notePoll.unref) notePoll.unref();
+  const uid = state.user?.userId || state.user?.username || "";
+  if (!notePoll || noteUserId !== uid) {
+    noteUserId = uid;
+    refreshNotificationBell();
+    if (!notePoll) {
+      notePoll = setInterval(refreshNotificationBell, 60000);
+      if (notePoll.unref) notePoll.unref();
+    }
   }
 }
 

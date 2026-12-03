@@ -106,6 +106,11 @@ export function clearFilmSpacingAdjust(imageId) {
   filmScales.delete(String(imageId));
 }
 
+export function clearClientCaches() {
+  missingCaseIds.clear();
+  filmScales.clear();
+}
+
 export const api = {
   // Auth
   login: (username, password) => request("POST", "/auth/login", { username, password }),
@@ -167,9 +172,9 @@ export const api = {
   sharedImageUrl: (token) => `${BASE}/share/${encodeURIComponent(token)}/image`,
   deleteCase: (id) => request("DELETE", `/cases/${encodeURIComponent(id)}`),
   deleteCases: (ids) => request("POST", "/cases/bulk-delete", { ids }),
-  imageUrl: (imageId) => `${BASE}/images/${imageId}`,
+  imageUrl: (imageId) => `${BASE}/images/${encodeURIComponent(imageId)}`,
   fetchImage: async (imageId) => {
-    const res = await request("GET", `/images/${imageId}`, undefined, {
+    const res = await request("GET", `/images/${encodeURIComponent(imageId)}`, undefined, {
       raw: true,
       signal: AbortSignal.timeout(120000),
     });

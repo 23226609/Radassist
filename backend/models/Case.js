@@ -104,7 +104,7 @@ const measurementSchema = new mongoose.Schema(
 
 const caseSchema = new mongoose.Schema(
   {
-    caseId: { type: String, required: true, unique: true, trim: true, index: true },
+    caseId: { type: String, required: true, unique: true, trim: true },
     patientId: { type: String, required: true, trim: true, index: true },
     firstName: { type: String, default: '', trim: true },
     middleName: { type: String, default: '', trim: true },
@@ -262,6 +262,9 @@ const caseSchema = new mongoose.Schema(
 caseSchema.index({ status: 1 });
 caseSchema.index({ createdBy: 1 });
 caseSchema.index({ createdAt: 1 });
+caseSchema.index({ scheduledAt: 1 });
+caseSchema.index({ imageId: 1 });
+caseSchema.index({ urgent: 1 });
 
 module.exports = mongoose.model('Case', caseSchema);
 module.exports.STATUS = STATUS;

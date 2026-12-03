@@ -9,6 +9,9 @@ export function el(tag, props = {}, ...children) {
     else if (k === "dataset") Object.assign(node.dataset, v);
     else if (k.startsWith("on") && typeof v === "function") {
       node.addEventListener(k.slice(2).toLowerCase(), v);
+    } else if (k === "checked" || k === "disabled" || k === "selected" || k === "readOnly") {
+      node[k] = Boolean(v);
+      if (v) node.setAttribute(k.toLowerCase(), "");
     } else if (v === true) node.setAttribute(k, "");
     else if (v === false || v == null) {
       /* skip */
@@ -17,8 +20,6 @@ export function el(tag, props = {}, ...children) {
       // is the HTML initial value; .value is the live one the user edits.
       node.defaultValue = String(v);
       node.textContent = String(v);
-    } else if (k === "checked" || k === "disabled" || k === "selected" || k === "readOnly") {
-      node[k] = v;
     } else if (k === "value" && (tag === "input" || tag === "select" || tag === "option" || tag === "button")) {
       // For form controls we set the .value property so it works for selects
       // (the value attribute on <option> sets initial state, but only the
@@ -49,7 +50,15 @@ export function el(tag, props = {}, ...children) {
 }
 
 export function clear(node) {
-  while (node.firstChild) node.removeChild(node.firstChild);
+  while (node.firstChild) {
+    const child = node.firstChild;
+    if (child.parentNode !== node) break;
+    try {
+      node.removeChild(child);
+    } catch {
+      break;
+    }
+  }
 }
 
 // Re-render helper: completely replace the body of `target`.

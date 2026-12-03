@@ -75,7 +75,8 @@ Rules:
  */
 async function patientContext(caseDoc, { chat = azureFindings.chatJson } = {}) {
   const patient = await Patient.findOne({ patientId: caseDoc?.patientId }).select('age sex history labResults').lean().catch(() => null);
-  const ageNum = Number(String(patient?.age ?? caseDoc?.age ?? '').match(/\d{1,3}/)?.[0]);
+  const ageRaw = String(patient?.age || caseDoc?.age || '');
+  const ageNum = Number(ageRaw.match(/\d{1,3}/)?.[0]);
   const age = Number.isInteger(ageNum) && ageNum > 0 && ageNum < 121 ? ageNum : null;
   const sex = String(patient?.sex || caseDoc?.sex || '').trim();
   const history = historyText(caseDoc || {}, patient);
@@ -117,8 +118,8 @@ function reportForReading(sourceReport) {
   };
   return [
     ['INDICATION', pick(['INDICATION', 'CLINICAL HISTORY', 'HISTORY'])],
-    ['FINDINGS', pick(['FINDINGS'])],
     ['IMPRESSION', pick(['IMPRESSION'])],
+    ['FINDINGS', pick(['FINDINGS'])],
   ].filter(([, v]) => v).map(([k, v]) => `${k}: ${v}`).join('\n').slice(0, 1100);
 }
 
@@ -265,14 +266,17 @@ async function extractChecklists(sources, { diagnosis, context }, { chat = azure
 function parseWebChecklist(text, annotations, allowedHost) {
   const lines = [];
   let offset = 0;
-  for (const raw of String(text || '').split('\n')) {
+  const normalized = String(text || '').replace(/\r\n/g, '\n');
+  for (const raw of normalized.split('\n')) {
     lines.push({ raw, start: offset, end: offset + raw.length, url: '', host: '', title: '', cited: false });
     offset += raw.length + 1;
   }
   for (const a of annotations || []) {
     if (a?.type !== 'url_citation' || !a.url) continue;
-    let host = '';
-    try { host = new URL(a.url).hostname.toLowerCase(); } catch { continue; }
+    let parsedUrl;
+    try { parsedUrl = new URL(a.url); } catch { continue; }
+    if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') continue;
+    const host = parsedUrl.hostname.toLowerCase();
     const line = lines.find((l) => (a.start_index ?? 0) >= l.start && (a.start_index ?? 0) <= l.end);
     if (!line) continue;
     line.cited = true; // a citation of any site ends a block; only an allowed site gives it a page

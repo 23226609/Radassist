@@ -155,6 +155,28 @@ test("Confirm stays off until a day and a time are chosen", () => {
   assert.equal(root.querySelector("#book-times"), null, "no times before a day is picked");
 });
 
+test("Close button dismisses the booking dialog without booking", () => {
+  const closeBtn = buttonNamed(root, "Close");
+  assert.ok(closeBtn, "Close button missing");
+  assert.equal(closeBtn.id, "close-booking");
+  click(closeBtn);
+  assert.equal(root.querySelector("#book-xray"), null, "dialog closes on Close");
+  assert.equal(requested, null, "closing does not create a booking");
+});
+click(buttonNamed(root, "Book chest X-ray"));
+await tick();
+await tick();
+const escapeKey = new window.Event("keydown");
+Object.defineProperty(escapeKey, "key", { value: "Escape" });
+document.dispatchEvent(escapeKey);
+test("Escape dismisses the booking dialog without booking", () => {
+  assert.equal(root.querySelector("#book-xray"), null, "dialog closes on Escape");
+  assert.equal(requested, null, "Escape does not create a booking");
+});
+click(buttonNamed(root, "Book chest X-ray"));
+await tick();
+await tick();
+
 click(cell(FULL_DAY));
 test("clicking a full day does nothing", () => {
   assert.equal(root.querySelector("#book-times"), null);

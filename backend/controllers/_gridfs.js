@@ -8,10 +8,6 @@ function bucket(name = 'images') {
   return new mongoose.mongo.GridFSBucket(mongoose.connection.db, { bucketName: name });
 }
 
-function openDownload(id) {
-  return bucket().openDownloadStream(id);
-}
-
 // Cosmos GridFS is slow for a multi-megabyte film. One read is shared by the
 // page and by Re-run AI, and the bytes stay in memory for the next open.
 const imageCache = new Map();
@@ -45,30 +41,57 @@ async function readChunks(db, name, oid) {
   return Buffer.concat(docs.map((doc) => chunkBytes(doc.data)));
 }
 
+async function deleteGridFile(imageId, bucketName = 'images') {
+  if (!imageId) return;
+  let oid;
+  try {
+    oid = imageId instanceof mongoose.Types.ObjectId ? imageId : new mongoose.Types.ObjectId(String(imageId));
+  } catch {
+    return;
+  }
+  try {
+    await bucket(bucketName).delete(oid);
+  } catch { /* already deleted or missing */ }
+}
+
 async function storeDisplayCopy(bucketName, previousId, image) {
   const Case = require('../models/Case');
   const up = bucket(bucketName).openUploadStream('xray.jpg', { contentType: 'image/jpeg' });
   await new Promise((resolve, reject) => {
     up.end(image.buffer, (err) => (err ? reject(err) : resolve()));
   });
-  const rows = await Case.find({ imageId: previousId });
+  const rows = await Case.find({ imageId: previousId }).select(
+    '_id pixelSpacingMm imagerPixelSpacingMm dicomPixelSpacingMm imageFilename'
+  ).lean();
+  let updated = 0;
   for (const row of rows) {
-    // Every spacing the case keeps describes the stored film, so all follow it.
+    // Atomic update guarded on imageId: previousId so concurrent edits/re-runs
+    // are never clobbered and spacing is never double-scaled.
+    const patch = {
+      imageId: up.id,
+      imageContentType: 'image/jpeg',
+      imageSize: image.buffer.length,
+    };
     if (image.rowScale !== 1 || image.colScale !== 1) {
       for (const field of ['pixelSpacingMm', 'imagerPixelSpacingMm', 'dicomPixelSpacingMm']) {
         const value = row[field];
         if (!Array.isArray(value) || value.length !== 2) continue;
-        row[field] = [Number(value[0]) * image.rowScale, Number(value[1]) * image.colScale];
-        row.markModified(field);
+        patch[field] = [Number(value[0]) * image.rowScale, Number(value[1]) * image.colScale];
       }
     }
-    row.imageId = up.id;
-    row.imageContentType = 'image/jpeg';
-    row.imageSize = image.buffer.length;
     if (row.imageFilename && !/\.jpe?g$/i.test(row.imageFilename)) {
-      row.imageFilename = `${row.imageFilename.replace(/\.[^.]+$/, '')}.jpg`;
+      patch.imageFilename = `${row.imageFilename.replace(/\.[^.]+$/, '')}.jpg`;
     }
-    await row.save();
+    const res = await Case.updateOne({ _id: row._id, imageId: previousId }, { $set: patch });
+    updated += res.modifiedCount || 0;
+  }
+  // Remove the superseded oversized GridFS file once no case points to it.
+  if (updated > 0) {
+    const remaining = await Case.countDocuments({ imageId: previousId });
+    if (remaining === 0) await deleteGridFile(previousId, bucketName);
+  } else if (rows.length > 0) {
+    // Another worker already swapped the image; clean up our duplicate upload.
+    await deleteGridFile(up.id, bucketName);
   }
 }
 
@@ -142,4 +165,4 @@ async function downloadImage(imageId, options = {}) {
   return job;
 }
 
-module.exports = { bucket, openDownload, downloadImage };
+module.exports = { bucket, downloadImage, deleteGridFile };

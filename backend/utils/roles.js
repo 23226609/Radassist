@@ -3,8 +3,9 @@
 const ROLES = ['technician', 'radiologist', 'doctor', 'admin', 'patient'];
 
 function normalizeRole(role) {
-  if (role === 'nurse') return 'technician';
-  return role || '';
+  const r = String(role || '').trim().toLowerCase();
+  if (r === 'nurse') return 'technician';
+  return r;
 }
 
 function isAdmin(user) {

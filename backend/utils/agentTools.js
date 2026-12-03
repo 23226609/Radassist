@@ -144,20 +144,17 @@ async function searchSimilarCases({ caseId, findingsText, newCaseText } = {}) {
     .sort((a, b) => evidence.tierOf(a.info) - evidence.tierOf(b.info) || b.score - a.score)
     .slice(0, TOP_CASES);
 
-  const results = [];
-  for (const x of ranked) {
-    const later = await laterStudy(x.row);
-    results.push({
-      caseId: x.row.caseId,
-      similarity: Math.round(x.score * 1000) / 1000,
-      diagnosisMatch: x.info.match,
-      whySimilar: x.info.why,
-      outcome: evidence.outcomeOf(x.row.sourceReport, later),
-      line: oneLineOf(x.row.sourceReport),
-      officialReport: String(x.row.sourceReport.text).trim().slice(0, MAX_REPORT_CHARS),
-      source: x.row.sourceReport.source || '',
-    });
-  }
+  const laterList = await Promise.all(ranked.map((x) => laterStudy(x.row)));
+  const results = ranked.map((x, idx) => ({
+    caseId: x.row.caseId,
+    similarity: Math.round(x.score * 1000) / 1000,
+    diagnosisMatch: x.info.match,
+    whySimilar: x.info.why,
+    outcome: evidence.outcomeOf(x.row.sourceReport, laterList[idx]),
+    line: oneLineOf(x.row.sourceReport),
+    officialReport: String(x.row.sourceReport.text).trim().slice(0, MAX_REPORT_CHARS),
+    source: x.row.sourceReport.source || '',
+  }));
   return {
     results,
     compared: candidates.length,
@@ -227,11 +224,16 @@ function ncbi(path, params) {
   return `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/${path}?${q}`;
 }
 
+function safeCodePoint(num) {
+  return Number.isInteger(num) && num >= 0 && num <= 0x10ffff ? String.fromCodePoint(num) : '';
+}
+
 function xmlText(fragment) {
   return String(fragment || '')
     .replace(/<[^>]+>/g, '')
     .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'")
-    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => safeCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, n) => safeCodePoint(Number(n)))
     .replace(/&amp;/g, '&')
     .replace(/\s+/g, ' ')
     .trim();

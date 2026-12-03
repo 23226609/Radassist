@@ -15,13 +15,16 @@ const DEMO_USERS = [
   { role: "patient", username: "patient", password: "patient123", label: "Patient · Mei Chen" },
 ];
 
+const SHOW_DEMO_CREDENTIALS = typeof import.meta === "undefined" || import.meta.env?.VITE_DEMO_MODE !== "false";
+
 export function renderLoginPage() {
-  let emailVal = "priya";
-  let passVal = "priya123";
+  let emailVal = SHOW_DEMO_CREDENTIALS ? "priya" : "";
+  let passVal = SHOW_DEMO_CREDENTIALS ? "priya123" : "";
   let error = "";
   let busy = false;
 
   async function submit() {
+    if (busy) return;
     if (!emailVal.trim() || !passVal.trim()) {
       error = "Enter your email and password.";
       render();
@@ -32,14 +35,14 @@ export function renderLoginPage() {
       const username = emailVal.includes("@") ? emailVal.split("@")[0].toLowerCase() : emailVal.toLowerCase();
       const data = await api.login(username, passVal);
       setSession({ token: data.token, user: data.user });
+      busy = false;
       toast(`Welcome back, ${data.user.name}`);
       // setPage triggers setState → subscribe(render) → role's default page mounts
       setPage(defaultPage(data.user), { user: data.user, token: data.token });
     } catch (err) {
+      busy = false;
       error = err.message || "Login failed";
       render();
-    } finally {
-      busy = false;
     }
   }
 
@@ -85,7 +88,10 @@ export function renderLoginPage() {
         el("section", { class: "flex min-h-[620px] flex-col justify-center p-7 sm:p-12" },
           el("p", { class: "mb-2 text-xs font-semibold uppercase tracking-[0.2em] text-ha-blue" }, "Secure workspace"),
           el("h2", { class: "mb-8 text-3xl font-semibold text-slate-900" }, "RadAssist AI"),
-          el("div", { class: "space-y-4" },
+          el("form", {
+            class: "space-y-4",
+            onSubmit: (e) => { e.preventDefault(); submit(); },
+          },
             el("label", { class: "block" },
               el("span", { class: "mb-1.5 block text-xs font-semibold text-slate-700" }, "Email or username"),
               el("input", {
@@ -99,7 +105,7 @@ export function renderLoginPage() {
             el("label", { class: "block" },
               el("span", { class: "mb-1.5 flex items-center justify-between text-xs font-semibold text-slate-700" },
                 "Password",
-                el("span", { class: "font-normal text-slate-400" }, "Demo account")
+                SHOW_DEMO_CREDENTIALS ? el("span", { class: "font-normal text-slate-400" }, "Demo account") : null
               ),
               el("input", {
                 id: "login-password",
@@ -113,36 +119,34 @@ export function renderLoginPage() {
             ),
             error ? el("p", { role: "alert", class: "rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700" }, error) : null,
             el("button", {
-              type: "button",
+              type: "submit",
               class: "flex w-full items-center justify-center gap-2 rounded-xl bg-ha-blue px-4 py-3 text-sm font-bold text-white shadow-lg shadow-blue-950/15 transition hover:bg-[#074f85] focus:outline-none focus:ring-4 focus:ring-blue-200 disabled:opacity-60",
-              onClick: submit,
+              onClick: (e) => { e.preventDefault(); submit(); },
               disabled: busy,
             }, busy ? "Signing in…" : "Sign in")
           ),
-          el("div", { class: "mt-6 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950" },
-            el("p", { class: "font-bold" }, "Classroom demo credentials"),
-            el("p", { class: "mt-1 leading-5 text-amber-800" }, "Click an account to sign in. Simulated authentication only."),
-            el("div", { class: "mt-3 space-y-2" },
-              ...DEMO_USERS.map((u) =>
-                el("button", {
-                  type: "button",
-                  class: "quick-login",
-                  onClick: () => quickLogin(u),
-                  disabled: busy,
-                },
-                  el("span", { class: "mt-0.5 inline-block rounded-full bg-blue-100 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-ha-blue" }, u.role),
-                  el("span", { class: "flex-1" },
-                    el("span", { class: "block font-semibold text-slate-800" }, u.label),
-                    el("span", { class: "block font-mono text-slate-500" }, `${u.username} / ${u.password}`)
+          SHOW_DEMO_CREDENTIALS
+            ? el("div", { class: "mt-6 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950" },
+                el("p", { class: "font-bold" }, "Classroom demo credentials"),
+                el("p", { class: "mt-1 leading-5 text-amber-800" }, "Click an account to sign in. Simulated authentication only."),
+                el("div", { class: "mt-3 space-y-2" },
+                  ...DEMO_USERS.map((u) =>
+                    el("button", {
+                      type: "button",
+                      class: "quick-login",
+                      onClick: () => quickLogin(u),
+                      disabled: busy,
+                    },
+                      el("span", { class: "mt-0.5 inline-block rounded-full bg-blue-100 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-ha-blue" }, u.role),
+                      el("span", { class: "flex-1" },
+                        el("span", { class: "block font-semibold text-slate-800" }, u.label),
+                        el("span", { class: "block font-mono text-slate-500" }, `${u.username} / ${u.password}`)
+                      )
+                    )
                   )
                 )
               )
-            )
-          ),
-          el("p", { class: "mt-5 text-center text-sm text-slate-600" },
-            "Need an account? ",
-            el("button", { class: "font-bold text-ha-blue hover:underline", onClick: () => setPage("register") }, "Register")
-          )
+            : null
         )
       )
     );
@@ -172,16 +176,18 @@ export function renderRegisterPage() {
         department: f.department,
       });
       setSession({ token: data.token, user: data.user });
-      state.user = data.user; state.token = data.token;
-      state.page = defaultPage(data.user);
+      busy = false;
       toast(`Account created — welcome, ${data.user.name}!`);
-      window.dispatchEvent(new CustomEvent("state-render"));
+      setPage(defaultPage(data.user), { user: data.user, token: data.token });
+      return;
     } catch (err) {
+      busy = false;
       // The server now lets only an administrator create accounts.
       error = err.status === 401 || err.status === 403
         ? "Self-registration is closed. Ask an administrator to create your account."
         : err.message || "Registration failed";
-    } finally { busy = false; render(); }
+      render();
+    }
   }
 
   function field(label, key, type = "text") {
@@ -205,16 +211,20 @@ export function renderRegisterPage() {
         el("p", { class: "mt-2 text-slate-500 text-sm" },
           "New accounts default to the technician role. Radiologists, doctors, and administrators are seeded for the demo."
         ),
-        el("div", { class: "mt-8 space-y-4" },
+        el("form", {
+          class: "mt-8 space-y-4",
+          onSubmit: (e) => { e.preventDefault(); submit(); },
+        },
           field("Name", "name"),
           field("Username", "username"),
           field("Email", "email", "email"),
           field("Password (min. 6 chars)", "password", "password"),
           field("Department", "department"),
-          error ? el("p", { class: "rounded-lg bg-red-50 p-3 text-sm text-red-700" }, error) : null,
+          error ? el("p", { role: "alert", class: "rounded-lg bg-red-50 p-3 text-sm text-red-700" }, error) : null,
           el("button", {
+            type: "submit",
             class: "btn w-full bg-ha-blue text-white hover:bg-[#074f85]",
-            onClick: submit,
+            onClick: (e) => { e.preventDefault(); submit(); },
             disabled: busy,
           }, svgIcon("user-plus", { size: 18 }), busy ? "Creating…" : "Create account")
         ),

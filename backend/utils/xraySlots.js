@@ -5,7 +5,8 @@ const Case = require('../models/Case');
 
 const { OWNED } = Case;
 
-const UTC_OFFSET = process.env.BOOKING_UTC_OFFSET || '+08:00';
+const RAW_OFFSET = String(process.env.BOOKING_UTC_OFFSET || '+08:00').trim();
+const UTC_OFFSET = /^([+-])(\d{2}):(\d{2})$/.test(RAW_OFFSET) ? RAW_OFFSET : '+08:00';
 const SLOT_CAPACITY = Math.max(1, Number(process.env.XRAY_SLOT_CAPACITY) || 2);
 const DAILY_QUOTA = Math.max(1, Number(process.env.XRAY_DAILY_QUOTA) || 20);
 const SLOT_MINUTES = 30;
@@ -66,8 +67,9 @@ function isValidDay(day) {
 }
 
 async function countBookings(fromDay, toDayExclusive) {
+  // Urgent bookings bypass quota and do not consume routine slot capacity (consistent with overbooked()).
   const rows = await Case.find(
-    { ...OWNED, scheduledAt: { $gte: slotInstant(fromDay, '00:00'), $lt: slotInstant(toDayExclusive, '00:00') } },
+    { ...OWNED, urgent: { $ne: true }, scheduledAt: { $gte: slotInstant(fromDay, '00:00'), $lt: slotInstant(toDayExclusive, '00:00') } },
     { scheduledAt: 1 }
   ).lean();
   const byDay = new Map();

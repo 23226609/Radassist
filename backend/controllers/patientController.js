@@ -103,7 +103,7 @@ function summariseCase(c, { hideReport = false } = {}) {
     _id: c._id,
     status: c.status,
     urgent: Boolean(c.urgent),
-    diagnosis: c.diagnosis || '',
+    diagnosis: hideReport ? '' : (c.diagnosis || ''),
     history: c.history || '',
     createdAt: c.createdAt,
     scheduledAt: c.scheduledAt || null,
@@ -126,7 +126,7 @@ function summariseCase(c, { hideReport = false } = {}) {
     },
     finalizedByName: endorsed ? (c.finalizedByName || '') : '',
     finalizedAt: endorsed ? c.finalizedAt || null : null,
-    imageId: c.imageId || null,
+    imageId: hideReport ? null : (c.imageId || null),
     chartFindings: chartFindings.map((f) => ({
       label: f.label,
       detail: f.detail || '',
@@ -150,26 +150,34 @@ function nameSearch(re) {
 
 exports.upsertPatientFromCase = upsertPatientFromCase;
 
-const LIST_FIELDS = 'patientId firstName middleName lastName name age sex';
+const LIST_FIELDS = 'patientId firstName middleName lastName name age sex createdAt updatedAt';
 
 exports.listPatients = catchAsync(async (req, res) => {
-  const q = String(req.query.q || '').trim();
+  const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
   const re = q ? new RegExp(escapeRegex(q), 'i') : null;
+  const role = normalizeRole(req.user?.role);
+  const caseScope = role === 'doctor'
+    ? { status: { $in: ['finalized', 'requested'] } }
+    : role === 'technician'
+      ? { status: 'requested' }
+      : {};
 
   const patientQuery = re ? { $or: nameSearch(re) } : {};
   let records = await Patient.find(patientQuery).select(LIST_FIELDS).lean();
 
   if (re) {
+    const orClauses = [
+      { patientId: re },
+      { patientName: re },
+      { firstName: re },
+      { middleName: re },
+      { lastName: re },
+    ];
+    if (role !== 'technician') orClauses.push({ diagnosis: re });
     const caseHits = await Case.find({
       ...OWNED,
-      $or: [
-        { patientId: re },
-        { patientName: re },
-        { firstName: re },
-        { middleName: re },
-        { lastName: re },
-        { diagnosis: re },
-      ],
+      ...caseScope,
+      $or: orClauses,
     }).select('patientId');
     const extraIds = [...new Set(caseHits.map((c) => c.patientId).filter(Boolean))];
     if (extraIds.length) {
@@ -187,7 +195,7 @@ exports.listPatients = catchAsync(async (req, res) => {
   const ids = records.map((p) => p.patientId).filter(Boolean);
   const grouped = ids.length
     ? await Case.aggregate([
-      { $match: { ...OWNED, patientId: { $in: ids } } },
+      { $match: { ...OWNED, ...caseScope, patientId: { $in: ids } } },
       {
         $project: {
           patientId: 1,
@@ -227,10 +235,12 @@ exports.listPatients = catchAsync(async (req, res) => {
 
   const patients = records.map((record) => {
     const g = byStudy.get(String(record.patientId).toLowerCase());
-    return summarisePatient(record, g ? {
+    const summary = summarisePatient(record, g ? {
       ...g,
       urgent: (g.urgents || []).some(Boolean),
     } : {});
+    if (role === 'technician') summary.lastDiagnosis = '';
+    return summary;
   });
 
   patients.sort((a, b) => new Date(b.lastCaseAt || 0) - new Date(a.lastCaseAt || 0));

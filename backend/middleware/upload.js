@@ -3,6 +3,7 @@
 // the controller so we don't touch the local disk.
 
 const multer = require('multer');
+const ApiError = require('../utils/ApiError');
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -13,7 +14,7 @@ const upload = multer({
     const raster = /^image\/(jpe?g|png|webp)$/i.test(type);
     const dicom = /\.dcm$/i.test(name) || type === 'application/dicom';
     if (!raster && !dicom) {
-      return cb(new Error('Only DICOM, JPEG, PNG, or WebP films are allowed'));
+      return cb(ApiError.badRequest('Only DICOM, JPEG, PNG, or WebP films are allowed'));
     }
     cb(null, true);
   },

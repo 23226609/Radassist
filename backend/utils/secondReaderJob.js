@@ -51,7 +51,7 @@ async function queueSecondReader(caseId, userId, deps = {}) {
       status: { $ne: 'finalized' },
       $or: [
         { secondOpinionState: { $nin: ['running', 'done'] } },
-        { secondOpinionState: 'running', secondOpinionAt: { $lt: staleBefore } },
+        { secondOpinionState: 'running', $or: [{ secondOpinionAt: { $lt: staleBefore } }, { secondOpinionAt: null }] },
         { secondOpinionState: 'done', $or: [{ fusionResult: null }, { 'fusionResult.diagnosis': { $in: [null, ''] } }] },
       ],
     },
@@ -70,7 +70,7 @@ async function queueSecondReader(caseId, userId, deps = {}) {
     });
     const fusionResult = { ...result, generatedAt: new Date().toISOString() };
     const saved = await Case.updateOne(
-      { caseId: id, status: { $ne: 'finalized' } },
+      { caseId: id, status: { $ne: 'finalized' }, secondOpinionAt: now },
       { $set: { fusionResult, secondOpinionState: 'done', secondOpinionError: '' } }
     );
     if (!saved.modifiedCount) return 'done';
@@ -93,7 +93,7 @@ async function queueSecondReader(caseId, userId, deps = {}) {
     return 'done';
   } catch (err) {
     await Case.updateOne(
-      { caseId: id },
+      { caseId: id, status: { $ne: 'finalized' }, secondOpinionAt: now },
       { $set: { secondOpinionState: 'failed', secondOpinionError: String(err.message || err).slice(0, 500) } }
     );
     console.warn('[secondReader] did not finish:', err.message);

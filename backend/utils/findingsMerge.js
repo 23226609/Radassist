@@ -123,17 +123,17 @@ function mergeTagBoxes(previous, tags, incoming) {
       continue;
     }
     if (!tag.abnormal) continue;
-    // A machine box stays unless a fresh one replaces it below.
-    if (!fresh.has(f.tagKey)) out.push(f);
+    // A machine box stays unless a fresh valid box replaces it below.
+    const replacement = fresh.get(f.tagKey);
+    if (!replacement || !hasBox(replacement)) out.push(f);
   }
   for (const tag of list) {
     if (!tag.abnormal || tag.boxDeclined || tag.kind === 'ctr') continue;
     const row = fresh.get(tag.key);
     if (!row || !hasBox(row)) continue;
-    const held = out.some((f) => f.tagKey === tag.key);
-    const machineHeld = prev.some((f) => f.tagKey === tag.key && !isUserBox(f) && f.status !== 'rejected');
+    const alreadyInOut = out.some((f) => f.tagKey === tag.key);
     const rejected = prev.some((f) => f.tagKey === tag.key && f.status === 'rejected');
-    if (rejected || (held && !machineHeld)) continue;
+    if (rejected || alreadyInOut) continue;
     out.push(row);
   }
   return out;

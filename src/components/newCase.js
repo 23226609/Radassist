@@ -22,7 +22,7 @@ import {
 
 const CONTROL = "w-full rounded border border-slate-300 bg-white px-2 py-1 text-sm outline-none focus:border-ha-blue focus:ring-2 focus:ring-blue-100 disabled:bg-slate-100";
 
-export async function renderNewCasePage({ target }) {
+export async function renderNewCasePage({ target, signal } = {}) {
   const f = {
     patientId: state.selectedPatientId || "",
     firstName: "",
@@ -94,6 +94,14 @@ export async function renderNewCasePage({ target }) {
     state.selectedFile = null;
     render();
   }
+
+  signal?.addEventListener("abort", () => {
+    if (preview) {
+      try { URL.revokeObjectURL(preview); } catch { /* ignore */ }
+      preview = null;
+    }
+    state.selectedFile = null;
+  }, { once: true });
 
   function onPickFile(e) {
     acceptFile(e.target.files?.[0]);
@@ -181,6 +189,10 @@ export async function renderNewCasePage({ target }) {
       const created = data.case;
       if (!created?.caseId) throw new Error("Case was saved without an id.");
       state.cases = [created, ...state.cases.filter((x) => x.caseId !== created.caseId)];
+      if (preview) {
+        try { URL.revokeObjectURL(preview); } catch { /* ignore */ }
+        preview = null;
+      }
       state.selectedFile = null;
       state.pendingRequestId = null;
       toast("Film registered. The report is generating and will show as pending approve.");
@@ -248,8 +260,10 @@ export async function renderNewCasePage({ target }) {
                 value: f.patientId,
                 placeholder: "Patient ID (e.g. PT-2026-0001)",
                 onInput: (e) => {
+                  const wasLocked = locked();
                   f.patientId = e.target.value;
                   found = null;
+                  if (wasLocked) render();
                   search.schedule(searchQueryFrom(f));
                 },
               }),

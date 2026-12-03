@@ -396,10 +396,15 @@ function defaultDeps(caseDoc) {
     patientContext: evidence.patientContext,
     // A tool is claimed in the database before it runs, so two requests at once cannot both run it.
     // A search claimed or saved for another diagnosis does not block the new one.
+    // An unfinished claim older than 3 minutes (e.g. after a crash) can be reclaimed.
     claim: async (tool, key) => {
       await Case.updateOne({ caseId, agentResult: null }, { $set: { agentResult: { tools: {} } } });
       const path = `agentResult.tools.${tool}`;
-      const free = [{ [path]: { $exists: false } }];
+      const staleIso = new Date(Date.now() - 3 * 60 * 1000).toISOString();
+      const free = [
+        { [path]: { $exists: false } },
+        { [`${path}.claimed`]: true, [`${path}.at`]: { $lt: staleIso } },
+      ];
       if (key) free.push({ [`${path}.input.diagnosis`]: { $ne: key.diagnosis } }, { [`${path}.input.v`]: { $ne: key.v } });
       const res = await Case.updateOne(
         { caseId, $or: free },

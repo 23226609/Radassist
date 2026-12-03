@@ -19,11 +19,10 @@ const ACTIONS = {
   USER_UPDATED: 'USER_UPDATED',
   AGENT_TOOL_CALL: 'AGENT_TOOL_CALL',
   LAY_SUMMARY: 'LAY_SUMMARY',
+  AUDIT_DELETED: 'AUDIT_DELETED',
 };
 
-module.exports.ACTIONS = ACTIONS;
-
-module.exports = async function addAuditLog(userId, action, details, affectedCaseId = null, oldValue = null, newValue = null) {
+async function addAuditLog(userId, action, details, affectedCaseId = null, oldValue = null, newValue = null) {
   try {
     // Generate a small readable log id (no atomic counter so we don't rely on extra collections).
     const stamp = Date.now().toString(36).toUpperCase();
@@ -41,4 +40,7 @@ module.exports = async function addAuditLog(userId, action, details, affectedCas
     // Audit log failures must never break the main flow.
     console.error('audit log error:', err.message);
   }
-};
+}
+
+addAuditLog.ACTIONS = ACTIONS;
+module.exports = addAuditLog;

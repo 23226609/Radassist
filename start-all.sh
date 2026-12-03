@@ -11,8 +11,8 @@
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
 mkdir -p .logs
 
-export PATH="/Users/PHY/Library/Python/3.12/bin:/usr/local/bin:$PATH"
-PY="/usr/local/bin/python3.12"
+export PATH="$HOME/Library/Python/3.12/bin:/usr/local/bin:$PATH"
+PY="${PYTHON_BIN:-$(command -v python3.12 || command -v python3)}"
 
 # Wait for an HTTP endpoint to answer, up to $2 seconds.
 wait_for() {

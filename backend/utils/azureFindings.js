@@ -134,11 +134,11 @@ function clampBbox(raw) {
     h *= 100;
   }
 
-  // Some models return [x1, y1, x2, y2]. If treating the last two as width
-  // / height would run off the film, they were corners — convert them.
-  if (x + w > 105 || y + h > 105) {
-    w = w - x;
-    h = h - y;
+  // Some models return [x1, y1, x2, y2]. Convert corners only when both look
+  // like coordinates past (x, y) and treating them as width/height overflows.
+  if ((x + w > 105 || y + h > 105) && w > x && h > y) {
+    if (x + w > 105) w = w - x;
+    if (y + h > 105) h = h - y;
   }
 
   x = Math.min(92, Math.max(0, x));
@@ -168,8 +168,26 @@ function namesAbnormality(text) {
 function isDenial(text) {
   const sentences = String(text || '').split(/(?<=[.!?])\s+|\n+/).map((s) => s.trim()).filter(Boolean);
   if (!sentences.length) return false;
-  const denial = /\b(no|not|without|negative for|absence of|free of|no evidence of|no sign of|unremarkable|within normal limits)\b/i;
-  return sentences.every((sentence) => denial.test(sentence) || !namesAbnormality(sentence));
+  const hedgedExclusion = /\b(?:cannot\s+be\s+excluded|not\s+excluded|cannot\s+exclude|cannot\s+rule\s+out|not\s+ruled\s+out)\b/i;
+  const denial = /\b(no|not|without|negative for|absence of|free of|no evidence of|no sign of|unremarkable|within normal limits|absent|cleared|resolved)\b/i;
+  const postDenial = /^(?:resolved|cleared|absent|not\s+(?:seen|present|identified|detected)|negative)\b/i;
+  return sentences.every((sentence) => {
+    if (hedgedExclusion.test(sentence) && namesAbnormality(sentence)) return false;
+    const clauses = sentence.split(/\s*(?:;|,|\b(?:but|however|although|while|without)\b)\s*/i).map((c) => c.trim()).filter(Boolean);
+    // Re-check "without ..." explicitly: anything BEFORE "without" is not denied by "without".
+    if (/\bwithout\b/i.test(sentence)) {
+      const beforeWithout = sentence.split(/\bwithout\b/i)[0];
+      if (namesAbnormality(beforeWithout) && !denial.test(beforeWithout)) return false;
+    }
+    return clauses.every((clause) => {
+      if (!namesAbnormality(clause)) return true;
+      const m = denial.exec(clause);
+      if (!m) return false;
+      const before = clause.slice(0, m.index);
+      if (namesAbnormality(before) && !postDenial.test(clause.slice(m.index))) return false;
+      return true;
+    });
+  });
 }
 
 function normalise(raw, zoneCounts) {
@@ -280,14 +298,19 @@ function fallbackDiagnosis(reportText) {
 }
 
 function whiteoutDiagnosis(reportText) {
-  const t = String(reportText || '');
-  const m = t.match(
-    /\b(?:white-?out|complete opacification|opacif(?:ied|ication))\b[^.]{0,80}?\b(right|left)\b|\b(right|left)\b[^.]{0,40}?\b(?:hemithorax|lung)\b[^.]{0,40}?\b(?:white-?out|opaque|opacif)/i
-  );
-  if (!m) return '';
-  const side = String(m[1] || m[2] || '').toLowerCase();
-  if (side === 'right') return 'Right hemithorax white-out';
-  if (side === 'left') return 'Left hemithorax white-out';
+  const t = clinicalReportText(reportText);
+  const sentences = t.split(/(?<=[.!?])\s+|\n+/).map((s) => s.trim()).filter(Boolean);
+  const pattern = /\b(?:white-?out|complete(?:ly)?\s+opacif(?:ied|ication)|total\s+opacification|opaque\s+hemithorax|opacified\s+hemithorax)\b[^.]{0,80}?\b(right|left)\b|\b(right|left)\b[^.]{0,40}?\b(?:hemithorax)\b[^.]{0,40}?\b(?:white-?out|opaque|complete(?:ly)?\s+opacif|opacif(?:ied|ication))|\b(right|left)\b[^.]{0,30}?\blung\b[^.]{0,30}?\b(?:white-?out|complete(?:ly)?\s+opacif)/i;
+  const negated = /\b(?:no|without|absence of|no evidence of|free of|negative for)\b/i;
+  for (const s of sentences) {
+    const m = pattern.exec(s);
+    if (!m) continue;
+    const prefix = s.slice(Math.max(0, m.index - 32), m.index);
+    if (negated.test(prefix)) continue;
+    const side = String(m[1] || m[2] || m[3] || '').toLowerCase();
+    if (side === 'right') return 'Right hemithorax white-out';
+    if (side === 'left') return 'Left hemithorax white-out';
+  }
   return '';
 }
 
@@ -408,23 +431,37 @@ async function chatJson(systemPrompt, userContent, maxTokens, temperature = 0.3)
   const deployment = process.env.AZURE_OPENAI_DEPLOYMENT;
   const url = `${endpoint}/openai/deployments/${encodeURIComponent(deployment)}/chat/completions?api-version=${API_VERSION}`;
 
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'api-key': process.env.AZURE_OPENAI_KEY,
-    },
-    body: JSON.stringify({
-      messages: [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: userContent },
-      ],
-      temperature,
-      max_tokens: maxTokens,
-      response_format: { type: 'json_object' },
-    }),
-    signal: AbortSignal.timeout(90_000),
+  const payload = JSON.stringify({
+    messages: [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userContent },
+    ],
+    temperature,
+    max_tokens: maxTokens,
+    response_format: { type: 'json_object' },
   });
+
+  const maxAttempts = process.env.NODE_ENV === 'test' ? 1 : 3;
+  let res;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'api-key': process.env.AZURE_OPENAI_KEY,
+      },
+      body: payload,
+      signal: AbortSignal.timeout(90_000),
+    });
+    const retryable = res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504;
+    if (!retryable || attempt === maxAttempts) break;
+    await res.body?.cancel?.().catch(() => {});
+    const retryHeader = Number(res.headers?.get?.('retry-after'));
+    const waitMs = Number.isFinite(retryHeader) && retryHeader > 0
+      ? Math.min(retryHeader * 1000, 20_000)
+      : attempt * 8_000;
+    await new Promise((r) => setTimeout(r, waitMs));
+  }
 
   if (!res.ok) {
     let detail = '';
@@ -577,7 +614,7 @@ async function placeTagBoxes(tags, image = null, options = {}) {
  * @returns {Promise<string>}
  */
 async function summariseDiagnosis(reportText) {
-  const text = String(reportText || '').trim();
+  const text = clinicalReportText(reportText);
   if (!text) throw new Error('This case has no report text to summarise.');
   const parsed = await chatJson(DIAGNOSIS_PROMPT, text, 200);
   const diagnosis = pickDiagnosis(parsed?.diagnosis, [], text);

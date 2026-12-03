@@ -9,7 +9,10 @@ function modules() {
     loaded = Promise.all([
       import('../../shared/reportTags.js'),
       import('../../shared/reportText.js'),
-    ]).then(([tags, text]) => ({ tags, text }));
+    ]).then(([tags, text]) => ({ tags, text })).catch((err) => {
+      loaded = null;
+      throw err;
+    });
   }
   return loaded;
 }

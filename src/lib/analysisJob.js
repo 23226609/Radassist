@@ -84,23 +84,28 @@ function finish(ok, message, created) {
   } catch { /* tests */ }
 }
 
+let tickInFlight = false;
 async function tick() {
   const id = watchingId;
-  if (!id) return;
+  if (!id || tickInFlight) return;
   if (Date.now() - startedAt > TIMEOUT_MS) {
     finish(false, "The report is taking longer than expected. Refresh the worklist in a moment.");
     return;
   }
+  tickInFlight = true;
   try {
     const data = await api.getCase(id);
+    if (watchingId !== id) return;
     const c = data.case || data;
     if (!isGenerating(c)) {
       finish(true, "Draft ready — pending approve.", c);
     }
   } catch (err) {
-    if (err?.status === 404) {
+    if (watchingId === id && err?.status === 404) {
       finish(false, "This case could not be loaded. It may have been removed.");
     }
+  } finally {
+    tickInFlight = false;
   }
 }
 

@@ -24,10 +24,12 @@ async function highestInUse(prefix) {
     Patient.find({ patientId: re }).select('patientId').lean(),
     Case.find({ patientId: re }).select('patientId').lean(),
   ]);
-  const nums = [...fromPatients.map((p) => p.patientId), ...fromCases.map((c) => c.patientId)]
-    .map((id) => parseInt(String(id).slice(prefix.length), 10))
-    .filter((n) => Number.isFinite(n));
-  return nums.length ? Math.max(...nums) : 0;
+  let max = 0;
+  for (const id of [...fromPatients.map((p) => p.patientId), ...fromCases.map((c) => c.patientId)]) {
+    const n = parseInt(String(id).slice(prefix.length), 10);
+    if (Number.isFinite(n) && n > max) max = n;
+  }
+  return max;
 }
 
 // Create the counter at the current maximum if it does not exist yet. The

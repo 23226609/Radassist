@@ -4,10 +4,10 @@
 import { el, mount } from "../dom.js";
 import { state, toast, replaceQuery } from "../state.js";
 import { api } from "../api.js";
-import { svgIcon } from "./icons.js";
 import { paginate, paginationBar } from "../lib/pagination.js";
 import { toggleSelected, togglePage, rowCheckbox, headerCheckbox, bulkDeleteButton } from "../lib/bulkSelect.js";
 import { PAGE, searchField, emptyState, pageHeading } from "../lib/ui.js";
+import { isAdmin as roleIsAdmin } from "../lib/roles.js";
 
 const ACTION_TONE = {
   LOGIN: "bg-blue-50 text-ha-blue",
@@ -25,28 +25,33 @@ const ACTION_TONE = {
   PATIENT_DELETED: "bg-red-50 text-red-700",
 };
 
-export async function renderAuditPage({ target }) {
+export async function renderAuditPage({ target, signal } = {}) {
   let logs = [];
   let q = state.query?.q || "";
   let action = state.query?.action || "";
   let loading = true;
   let error = "";
   let page = 1;
+  let refreshSeq = 0;
   const selected = new Set();
-  const isAdmin = () => state.user?.role === "admin";
+  const isAdmin = () => roleIsAdmin(state.user);
   const logId = (l) => l.logId || l._id;
 
   async function refresh() {
+    const seq = ++refreshSeq;
     loading = true; error = ""; render();
     try {
       const data = await api.listAudit({ q, action });
+      if (signal?.aborted || seq !== refreshSeq) return;
       logs = data.logs || [];
       for (const id of [...selected]) {
         if (!logs.some((l) => logId(l) === id)) selected.delete(id);
       }
     } catch (err) {
+      if (signal?.aborted || seq !== refreshSeq) return;
       error = err.message;
     } finally {
+      if (signal?.aborted || seq !== refreshSeq) return;
       loading = false;
       render();
     }
@@ -110,6 +115,7 @@ export async function renderAuditPage({ target }) {
             onSearch: () => { page = 1; selected.clear(); replaceQuery({ q, action }); refresh(); },
           }),
           el("select", {
+            "aria-label": "Filter by action",
             class: "rounded-xl border border-slate-300 bg-white px-3 py-2.5 outline-none focus:border-ha-blue",
             value: action,
             onChange: (e) => { action = e.target.value; page = 1; selected.clear(); replaceQuery({ q, action }); refresh(); },

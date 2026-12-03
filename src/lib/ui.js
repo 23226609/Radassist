@@ -20,7 +20,16 @@ export function searchField({
   onQuery,
   onSearch,
 }) {
-  const later = debounce(() => onSearch?.(), 280);
+  let timer = null;
+  let lastSearched = String(value ?? "");
+  const commitSearch = (input, { force = false } = {}) => {
+    clearTimeout(timer);
+    if (input && input.isConnected === false) return;
+    const next = input ? String(input.value ?? "") : lastSearched;
+    if (!force && next === lastSearched) return;
+    lastSearched = next;
+    onSearch?.();
+  };
   return el("div", { class: "relative flex-1 min-w-[200px]" },
     svgIcon("search", { size: 16, class: "pointer-events-none absolute left-3 top-3 text-slate-400" }),
     el("input", {
@@ -30,14 +39,20 @@ export function searchField({
       value,
       autocomplete: "off",
       onInput: (e) => {
-        onQuery?.(e.target.value);
-        later();
+        const target = e.target;
+        onQuery?.(target.value);
+        clearTimeout(timer);
+        timer = setTimeout(() => commitSearch(target), 280);
       },
-      onChange: () => onSearch?.(),
+      onChange: (e) => {
+        onQuery?.(e.target.value);
+        commitSearch(e.target);
+      },
       onKeydown: (e) => {
         if (e.key === "Enter") {
           e.preventDefault();
-          onSearch?.();
+          onQuery?.(e.target.value);
+          commitSearch(e.target, { force: true });
         }
       },
     })
@@ -121,6 +136,12 @@ export function bindListHotkeys() {
       box.select?.();
     }
     if (e.key === "Escape") {
+      const modules = document.getElementById("app-modules");
+      if (modules && !modules.classList.contains("hidden")) {
+        modules.classList.add("hidden");
+        modules.classList.remove("flex");
+      }
+      document.getElementById("app-modules-backdrop")?.classList.add("hidden");
       document.getElementById("app-drawer")?.classList.add("hidden");
       document.getElementById("app-scrim")?.classList.add("hidden");
       document.getElementById("app-menu-button")?.setAttribute("aria-expanded", "false");

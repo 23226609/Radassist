@@ -4,6 +4,7 @@ import { el, mount } from "../dom.js";
 import { state, toast, replaceQuery } from "../state.js";
 import { api } from "../api.js";
 import { PAGE, searchField, emptyState, pageHeading } from "../lib/ui.js";
+import { isAdmin } from "../lib/roles.js";
 
 export async function renderUsersPage({ target }) {
   let q = state.query?.q || "";
@@ -43,6 +44,7 @@ export async function renderUsersPage({ target }) {
     try {
       await api.setUserActive(user.userId, next);
       toast(`${user.username} ${next ? "enabled" : "disabled"}.`);
+      busyId = "";
       await refresh();
     } catch (err) {
       toast(err.message || `Could not ${label} this user.`);
@@ -76,6 +78,7 @@ export async function renderUsersPage({ target }) {
       };
       form.name = "";
       form.email = "";
+      form.patientId = "";
       saving = false;
       toast("Account created. Copy the temporary password now.");
       await refresh();
@@ -97,6 +100,7 @@ export async function renderUsersPage({ target }) {
     try {
       await api.deleteUser(user.userId);
       toast(`${user.username} deleted.`);
+      busyId = "";
       await refresh();
     } catch (err) {
       toast(err.message || "Could not delete this user.");
@@ -106,7 +110,7 @@ export async function renderUsersPage({ target }) {
   }
 
   function render() {
-    if (state.user?.role !== "admin") {
+    if (!isAdmin(state.user)) {
       mount(target, el("main", { class: PAGE },
         el("p", { class: "text-slate-600" }, "Only administrators can manage users.")
       ));

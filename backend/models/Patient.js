@@ -5,7 +5,7 @@ const mongoose = require('mongoose');
 
 const patientSchema = new mongoose.Schema(
   {
-    patientId: { type: String, required: true, unique: true, trim: true, index: true },
+    patientId: { type: String, required: true, unique: true, trim: true },
     firstName: { type: String, default: '', trim: true },
     middleName: { type: String, default: '', trim: true },
     lastName: { type: String, default: '', trim: true },

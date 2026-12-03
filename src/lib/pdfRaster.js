@@ -35,6 +35,7 @@ export function wrapLines(text, fits) {
 export async function rasterText(text, { size = 11, bold = false } = {}) {
   const lineHeight = Math.round(size * 1.45);
   const probe = document.createElement("canvas").getContext("2d");
+  if (!probe) throw new Error("Canvas 2D context is unavailable for CJK PDF rendering.");
   const font = `${bold ? "bold " : ""}${size * SCALE}px ${FONT}`;
   probe.font = font;
   const lines = wrapLines(text, (s) => probe.measureText(s).width / SCALE <= WIDTH_PT);
@@ -44,6 +45,7 @@ export async function rasterText(text, { size = 11, bold = false } = {}) {
     canvas.width = WIDTH_PT * SCALE;
     canvas.height = lineHeight * SCALE;
     const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("Canvas 2D context is unavailable for CJK PDF rendering.");
     ctx.fillStyle = "#ffffff";
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.fillStyle = "#000000";
@@ -51,6 +53,7 @@ export async function rasterText(text, { size = 11, bold = false } = {}) {
     ctx.textBaseline = "alphabetic";
     ctx.fillText(line, 0, size * SCALE * 1.05);
     const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.92));
+    if (!blob) throw new Error("Could not encode text line for PDF export.");
     const bytes = new Uint8Array(await blob.arrayBuffer());
     out.push({ film: { bytes, width: canvas.width, height: canvas.height, components: 3 }, w: WIDTH_PT, h: lineHeight });
   }

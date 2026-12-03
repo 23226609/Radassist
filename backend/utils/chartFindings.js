@@ -26,7 +26,7 @@ function needsChartFindings(c) {
   return !c.chartFindingsState || isStale(c);
 }
 
-async function writeChartFindings(caseId, reportText, userId) {
+async function writeChartFindings(caseId, reportText, userId, claimAt) {
   let findings = [];
   let error = '';
   try {
@@ -36,14 +36,18 @@ async function writeChartFindings(caseId, reportText, userId) {
     console.warn(`[chartFindings] ${caseId}:`, error);
   }
 
-  const c = await Case.findOne({ caseId });
-  if (!c || c.status !== 'finalized' || c.reportText !== reportText) return;
-  c.chartFindings = findings;
-  c.chartFindingsState = error ? 'failed' : 'done';
-  c.chartFindingsAt = new Date();
-  c.chartFindingsError = error.slice(0, 240);
-  await c.save();
-  if (!error) {
+  // Guard on claim timestamp so a stalled worker cannot clobber a newer completed run.
+  const filter = { caseId, status: 'finalized', reportText };
+  if (claimAt) filter.chartFindingsAt = claimAt;
+  const saved = await Case.updateOne(filter, {
+    $set: {
+      chartFindings: findings,
+      chartFindingsState: error ? 'failed' : 'done',
+      chartFindingsAt: new Date(),
+      chartFindingsError: error.slice(0, 240),
+    },
+  });
+  if (!error && saved.modifiedCount) {
     await addAuditLog(
       userId || 'system',
       'CASE_UPDATED',
@@ -65,11 +69,12 @@ async function queueChartFindings(c, { userId, force = false } = {}) {
 
   const now = new Date();
   const staleBefore = new Date(now.getTime() - STALE_MS);
+  const staleRunning = { chartFindingsState: 'running', $or: [{ chartFindingsAt: { $lt: staleBefore } }, { chartFindingsAt: null }] };
   const claimable = force
-    ? [{ chartFindingsState: { $ne: 'running' } }, { chartFindingsAt: { $lt: staleBefore } }]
+    ? [{ chartFindingsState: { $ne: 'running' } }, staleRunning]
     : [
       { chartFindingsState: { $in: ['', null, 'unavailable'] } },
-      { chartFindingsState: 'running', chartFindingsAt: { $lt: staleBefore } },
+      staleRunning,
     ];
 
   if (!azureFindings.isConfigured()) {
@@ -89,7 +94,7 @@ async function queueChartFindings(c, { userId, force = false } = {}) {
   );
   if (!claim.modifiedCount) return c.chartFindingsState || '';
 
-  writeChartFindings(c.caseId, c.reportText, userId)
+  writeChartFindings(c.caseId, c.reportText, userId, now)
     .catch((err) => console.error('[chartFindings] could not save:', err.message));
   return 'running';
 }

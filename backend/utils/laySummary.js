@@ -61,10 +61,11 @@ Traditional Chinese: formal written Traditional Chinese (書面語), as used in 
 const wordsOf = (text) => String(text || '').trim().split(/\s+/).filter(Boolean);
 const charsOf = (text) => String(text || '').replace(/\s+/g, '').length;
 
-// Words that belong to spoken Cantonese and not to written Chinese. 係 is spoken unless it is part of 關係 / 聯係.
-const SPOKEN = /[唔咗嘅咁嘢哋啲喺嚟咩啫睇乜俾畀嗰噉冇佢哩囉㗎嘥]|(?<![關聯])係|點解|邊度|而家|呢個|呢啲|嗰個/u;
-// Characters that exist only in simplified Chinese.
-const SIMPLIFIED = /[这们为说没发医结诊现还对时会样来过问题应该关见观记报热气脏阴显处让请详细体检术须检气种个后东车长门问开间]/u;
+// Words that belong to spoken Cantonese and not to written Chinese.
+// 係 is spoken unless it is part of formal compounds like 關係 / 聯係 / 係數 / 維係 / 體係.
+const SPOKEN = /[唔咗嘅咁嘢哋啲喺嚟咩啫睇乜俾畀嗰噉冇佢哩囉㗎嘥]|(?<![關聯維體])係(?!數)|點解|邊度|而家|呢個|呢啲|嗰個/u;
+// Characters that exist only in simplified Chinese (deduplicated; excludes 后 which can appear in formal traditional compounds).
+const SIMPLIFIED = /[这们为说没发医结诊现还对时会样来过问题应该关见观记报热气脏阴显处让请详细体检术须种个东车长门问开间]/u;
 
 function isLegacyLang(obj) {
   return obj && typeof obj.found === 'string' && !Array.isArray(obj.findings);
@@ -84,6 +85,11 @@ function problemsWithLegacy(en, zh, reportText) {
   problems.push(...missing(en, 'english'), ...missing(zh, 'traditionalChinese'));
   if (problems.length) return problems;
   return lengthAndLanguageProblems(narrativeText(en), narrativeText(zh), reportText);
+}
+
+function glossaryText(obj) {
+  if (!Array.isArray(obj?.glossary)) return '';
+  return obj.glossary.map((g) => `${g?.term || ''} ${g?.definition || ''}`).join(' ');
 }
 
 function problemsWithNew(en, zh, reportText) {
@@ -115,19 +121,21 @@ function problemsWithNew(en, zh, reportText) {
     }
   }
   if (problems.length) return problems;
-  return lengthAndLanguageProblems(narrativeText(en), narrativeText(zh), reportText);
+  return lengthAndLanguageProblems(narrativeText(en), narrativeText(zh), reportText, glossaryText(en), glossaryText(zh));
 }
 
-function lengthAndLanguageProblems(enText, zhText, reportText) {
+function lengthAndLanguageProblems(enText, zhText, reportText, enGlossary = '', zhGlossary = '') {
   const problems = [];
   if (wordsOf(enText).length > MAX_ENGLISH_WORDS) problems.push(`the English is ${wordsOf(enText).length} words; it must be under ${MAX_ENGLISH_WORDS + 1}`);
   if (charsOf(zhText) > MAX_CHINESE_CHARS) problems.push(`the Chinese is ${charsOf(zhText)} characters; it must be under ${MAX_CHINESE_CHARS + 1}`);
   if (charsOf(zhText) < MIN_CHINESE_CHARS) problems.push('the Chinese is too short to be the four parts');
-  if (/[\u4e00-\u9fff]/.test(enText)) problems.push('the English contains Chinese characters');
-  if (SPOKEN.test(zhText)) problems.push(`the Chinese uses spoken Cantonese (${(zhText.match(SPOKEN) || [])[0]}); use formal written Chinese (書面語)`);
-  if (SIMPLIFIED.test(zhText)) problems.push(`the Chinese uses a simplified character (${(zhText.match(SIMPLIFIED) || [])[0]}); use traditional characters`);
+  const fullEn = `${enText} ${enGlossary}`.trim();
+  const fullZh = `${zhText} ${zhGlossary}`.trim();
+  if (/[\u4e00-\u9fff]/.test(fullEn)) problems.push('the English contains Chinese characters');
+  if (SPOKEN.test(fullZh)) problems.push(`the Chinese uses spoken Cantonese (${(fullZh.match(SPOKEN) || [])[0]}); use formal written Chinese (書面語)`);
+  if (SIMPLIFIED.test(fullZh)) problems.push(`the Chinese uses a simplified character (${(fullZh.match(SIMPLIFIED) || [])[0]}); use traditional characters`);
   const inReport = new Set((String(reportText).match(/\d+(?:\.\d+)?/g) || []));
-  for (const n of new Set((`${enText} ${zhText}`).match(/\d+(?:\.\d+)?/g) || [])) {
+  for (const n of new Set((`${fullEn} ${fullZh}`).match(/\d+(?:\.\d+)?/g) || [])) {
     if (!inReport.has(n)) problems.push(`the number ${n} is not in the report`);
   }
   return problems;
@@ -198,19 +206,24 @@ async function generateLaySummary({ reportText } = {}, { chat = azureFindings.ch
 const hashOf = (text) => crypto.createHash('sha1').update(text).digest('hex');
 const endorsedText = (c) => azureFindings.clinicalReportText(c?.reportText || '');
 
-async function runLaySummary(caseId, reportText, hash, userId, deps) {
+async function runLaySummary(caseId, reportText, hash, userId, deps, claimAt) {
   try {
     const summary = await generateLaySummary({ reportText }, deps);
-    await Case.updateOne(
-      { caseId, status: 'finalized' },
+    const filter = { caseId, status: 'finalized' };
+    if (claimAt) filter.laySummaryAt = claimAt;
+    const saved = await Case.updateOne(
+      filter,
       { $set: { laySummary: summary, laySummaryState: 'done', laySummaryError: '', laySummaryAt: new Date(), laySummaryFor: hash } }
     );
+    if (!saved.modifiedCount) return 'done';
     await addAuditLog(userId, 'LAY_SUMMARY', `Lay summary written for ${caseId}`, caseId, null, 'done');
     Promise.resolve(require('./notificationCentre').onLaySummary(caseId)).catch((err) => console.error('[notifications]', err.message));
     return 'done';
   } catch (err) {
+    const filter = { caseId, status: 'finalized' };
+    if (claimAt) filter.laySummaryAt = claimAt;
     await Case.updateOne(
-      { caseId, status: 'finalized' },
+      filter,
       { $set: { laySummaryState: 'failed', laySummaryError: String(err.message || 'failed').slice(0, 400), laySummaryAt: new Date() } }
     ).catch(() => {});
     await addAuditLog(userId, 'LAY_SUMMARY', `Lay summary failed for ${caseId}: ${err.message}`, caseId, null, 'failed');
@@ -246,7 +259,7 @@ async function queueLaySummary(c, { userId, force = false, wait = false } = {}, 
   // Claimed in the database first, so two requests at once write it once.
   const claimable = [
     { laySummaryState: { $ne: 'running' } },
-    { laySummaryState: 'running', laySummaryAt: { $lt: staleBefore } },
+    { laySummaryState: 'running', $or: [{ laySummaryAt: { $lt: staleBefore } }, { laySummaryAt: null }] },
   ];
   const claim = await Case.updateOne(
     { caseId: c.caseId, status: 'finalized', $or: claimable },
@@ -254,7 +267,7 @@ async function queueLaySummary(c, { userId, force = false, wait = false } = {}, 
   );
   if (!claim.modifiedCount) return 'running';
 
-  const job = runLaySummary(c.caseId, c.reportText, hash, userId, deps);
+  const job = runLaySummary(c.caseId, c.reportText, hash, userId, deps, now);
   if (wait) return job;
   job.catch((err) => console.error('[laySummary] could not save:', err.message));
   return 'running';

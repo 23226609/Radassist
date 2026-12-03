@@ -26,7 +26,10 @@ function statusBadge(s, c) {
   );
 }
 
-export async function renderRequestedPage({ target }) {
+let activeRequestWatch = null;
+let activeCaseWatch = null;
+
+export async function renderRequestedPage({ target, signal } = {}) {
   let rows = [];
   let error = "";
   let page = 1;
@@ -34,11 +37,14 @@ export async function renderRequestedPage({ target }) {
   let checkInId = "";
   let ticks = Object.fromEntries(ARRIVAL_CHECKS.map((item) => [item.key, false]));
 
+  activeRequestWatch?.abort();
   if (target._stopRequestWatch) target._stopRequestWatch();
   const watch = new AbortController();
+  activeRequestWatch = watch;
   target._stopRequestWatch = () => watch.abort();
+  signal?.addEventListener("abort", () => watch.abort(), { once: true });
   window.addEventListener("resize", debounce(() => {
-    if (target.isConnected !== false) paint();
+    if (!watch.signal.aborted && target.isConnected !== false) paint();
   }, 150), { signal: watch.signal });
 
   async function load() {
@@ -138,7 +144,7 @@ export async function renderRequestedPage({ target }) {
     );
   }
 
-  function paint() {
+  function paint(refit = true) {
     const paged = paginate(rows, page, pageSize);
     page = paged.page;
     const cell = "border border-[#b7d3ea] px-1.5 py-1";
@@ -223,17 +229,19 @@ export async function renderRequestedPage({ target }) {
       checkInDialog(rows.find((row) => (row.caseId || row._id) === checkInId))
     );
     mount(target, root);
-    const fit = fitPageSize(root.querySelector("[data-fit-rows]"), pageSize);
-    if (fit !== pageSize) {
-      const first = (page - 1) * pageSize;
-      pageSize = fit;
-      page = Math.floor(first / fit) + 1;
-      paint();
+    if (refit) {
+      const fit = fitPageSize(root.querySelector("[data-fit-rows]"), pageSize);
+      if (fit !== pageSize) {
+        const first = (page - 1) * pageSize;
+        pageSize = fit;
+        page = Math.floor(first / fit) + 1;
+        paint(false);
+      }
     }
   }
   try { await load(); }
   catch (err) { error = err.message || "Could not load requests."; }
-  paint();
+  if (!watch.signal.aborted) paint();
 }
 
 function openCase(caseId) {
@@ -255,7 +263,7 @@ function openReview(caseId, c) {
   setPage("review");
 }
 
-export async function renderCasesPage({ target }) {
+export async function renderCasesPage({ target, signal } = {}) {
   const fromUrl = state.query || {};
   let q = fromUrl.q || "";
   let status = fromUrl.status || "all";
@@ -274,11 +282,14 @@ export async function renderCasesPage({ target }) {
   const canFilterMine = () => canEditReport(state.user);
   const caseIdOf = (c) => c.caseId || c._id;
 
+  activeCaseWatch?.abort();
   if (target._stopCaseWatch) target._stopCaseWatch();
   const watch = new AbortController();
+  activeCaseWatch = watch;
   target._stopCaseWatch = () => watch.abort();
-  window.addEventListener(CASES_CHANGED, () => refresh(), { signal: watch.signal });
-  window.addEventListener("resize", debounce(() => { if (target.isConnected !== false) render(); }, 150), { signal: watch.signal });
+  signal?.addEventListener("abort", () => watch.abort(), { once: true });
+  window.addEventListener(CASES_CHANGED, () => { if (!watch.signal.aborted) refresh(); }, { signal: watch.signal });
+  window.addEventListener("resize", debounce(() => { if (!watch.signal.aborted && target.isConnected !== false) render(); }, 150), { signal: watch.signal });
 
   function deleteSelected() {
     const ids = [...selected];
@@ -360,7 +371,7 @@ export async function renderCasesPage({ target }) {
     return true;
   }
 
-  function render() {
+  function render(refit = true) {
     const queueId = mineOnly ? "mine" : urgentOnly ? "urgent" : status;
     const base = doctorFilter ? allCases.filter((c) => doctorFilterKey(c) === doctorFilter) : allCases;
     const queues = [
@@ -560,19 +571,21 @@ export async function renderCasesPage({ target }) {
       )
     );
     mount(target, root);
-    const fit = fitPageSize(root.querySelector("[data-fit-rows]"), pageSize);
-    if (fit !== pageSize) {
-      const first = (page - 1) * pageSize;
-      pageSize = fit;
-      page = Math.floor(first / fit) + 1;
-      render();
+    if (refit) {
+      const fit = fitPageSize(root.querySelector("[data-fit-rows]"), pageSize);
+      if (fit !== pageSize) {
+        const first = (page - 1) * pageSize;
+        pageSize = fit;
+        page = Math.floor(first / fit) + 1;
+        render(false);
+      }
     }
   }
 
   await refresh();
 }
 
-export async function renderCasePage({ target }) {
+export async function renderCasePage({ target, signal } = {}) {
   const caseId = state.selectedCaseId;
   let localCase = null;
   let error = "";
@@ -684,7 +697,7 @@ export async function renderCasePage({ target }) {
     );
   }
 
-  function paint() {
+  function paint(refit = true) {
     const edit = canRemark();
     const findings = localCase?.findings || [];
     const tags = Array.isArray(localCase?.findingTags) ? localCase.findingTags : [];
@@ -716,7 +729,7 @@ export async function renderCasePage({ target }) {
                   localCase.age || "?", " years · ",
                   localCase.sex || "?",
                   " · ",
-                  statusBadge(localCase.status),
+                  statusBadge(localCase.status, localCase),
                   localCase.urgent ? urgentBadge() : null
                 ),
                 el("p", { class: "mt-1 text-sm text-slate-500" },
@@ -827,17 +840,26 @@ export async function renderCasePage({ target }) {
   paint();
 
   if (localCase?.secondOpinionState === "running") {
+    let polling = false;
     const timer = setInterval(async () => {
-      if (target.isConnected === false) {
+      if (signal?.aborted || target.isConnected === false) {
         clearInterval(timer);
         return;
       }
+      if (polling) return;
+      polling = true;
       try {
         const data = await api.getCase(localCase.caseId || localCase._id);
+        if (signal?.aborted || target.isConnected === false) {
+          clearInterval(timer);
+          return;
+        }
         localCase = unwrapLegacyReport(data.case || data);
         paint();
         if (localCase.secondOpinionState !== "running") clearInterval(timer);
       } catch { /* the next tick tries again */ }
+      finally { polling = false; }
     }, 2000);
+    signal?.addEventListener("abort", () => clearInterval(timer), { once: true });
   }
 }

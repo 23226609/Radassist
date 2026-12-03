@@ -10,13 +10,21 @@ Legacy `/cases` and `/images` routes were removed so this process cannot
 insert UUID `_id` documents that the dashboard then 404s on.
 """
 
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException
+from fastapi import FastAPI, UploadFile, File, Form, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from functools import lru_cache
+import hmac
+import logging
 import math
 import os
 import uuid
 import re
+from urllib.parse import urlsplit
 import requests
+
+logger = logging.getLogger("radassist.middleware")
+MAX_UPLOAD_BYTES = int(os.environ.get("MAX_UPLOAD_BYTES", str(64 * 1024 * 1024)))
+MIDDLEWARE_SECRET = os.environ.get("MIDDLEWARE_SECRET", "").strip()
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -98,17 +106,19 @@ def _format_curv_report(text: str) -> str:
 
 def _curv_target_size(width: int, height: int) -> tuple:
     """Size the whole frame down to CURV's pixel budget, keeping the aspect ratio."""
+    if width <= 0 or height <= 0:
+        raise ValueError(f"Invalid image dimensions: {width}x{height}")
     factor = CURV_FACTOR
-    h_bar = round(height / factor) * factor
-    w_bar = round(width / factor) * factor
+    h_bar = max(factor, round(height / factor) * factor)
+    w_bar = max(factor, round(width / factor) * factor)
     if h_bar * w_bar > CURV_MAX_PIXELS:
         beta = math.sqrt((height * width) / CURV_MAX_PIXELS)
         h_bar = max(factor, math.floor(height / beta / factor) * factor)
         w_bar = max(factor, math.floor(width / beta / factor) * factor)
     elif h_bar * w_bar < CURV_MIN_PIXELS:
         beta = math.sqrt(CURV_MIN_PIXELS / (height * width))
-        h_bar = math.ceil(height * beta / factor) * factor
-        w_bar = math.ceil(width * beta / factor) * factor
+        h_bar = max(factor, math.ceil(height * beta / factor) * factor)
+        w_bar = max(factor, math.ceil(width * beta / factor) * factor)
     return int(w_bar), int(h_bar)
 
 
@@ -328,11 +338,12 @@ def _resize_for_curv(image_path: str) -> str:
     return out_path
 
 
+@lru_cache(maxsize=1)
 def _curv_system_prompt() -> str:
     with open(CURV_PROMPT_FILE, "r", encoding="utf-8") as handle:
         text = handle.read().strip()
     if not text:
-        raise RuntimeError(f"CURV prompt file is empty: {CURV_PROMPT_FILE}")
+        raise RuntimeError("CURV prompt file is empty")
     return text
 
 
@@ -372,11 +383,18 @@ def _ai_analyze(image_path: str) -> dict:
 # Routes
 # ---------------------------------------------------------------------------
 
+def _mlx_health_url() -> str:
+    parts = urlsplit(MLX_VLM_SERVER)
+    if parts.scheme and parts.netloc:
+        return f"{parts.scheme}://{parts.netloc}/"
+    return "http://localhost:8080/"
+
+
 @app.get("/health")
-async def health():
+def health():
     mlx_ok = False
     try:
-        response = requests.get("http://localhost:8080/", timeout=2)
+        response = requests.get(_mlx_health_url(), timeout=2)
         mlx_ok = response.status_code < 500
     except requests.RequestException:
         pass
@@ -384,25 +402,39 @@ async def health():
 
 
 @app.post("/analyze")
-async def analyze_xray(
+def analyze_xray(
     file: UploadFile = File(...),
     patientId: str = Form(""),
     age: str = Form(""),
     sex: str = Form(""),
     history: str = Form(""),
+    x_middleware_secret: str = Header(default="", alias="X-Middleware-Secret"),
 ):
-    file_ext = os.path.splitext(file.filename or "")[1] or ".jpg"
+    if MIDDLEWARE_SECRET and not hmac.compare_digest(x_middleware_secret or "", MIDDLEWARE_SECRET):
+        raise HTTPException(status_code=401, detail="Unauthorized middleware call.")
+
+    raw_ext = os.path.splitext(os.path.basename(file.filename or ""))[1].lower()
+    file_ext = raw_ext if raw_ext in (".jpg", ".jpeg", ".png", ".webp", ".dcm") else ".jpg"
     unique_name = f"{uuid.uuid4().hex}{file_ext}"
     save_path = os.path.join(UPLOAD_DIR, unique_name)
-    contents = await file.read()
-    with open(save_path, "wb") as f:
-        f.write(contents)
 
     report_text = ""
     findings = []
     ai_error = None
+    film_path = None
     model_path = None
     try:
+        total = 0
+        with open(save_path, "wb") as f:
+            while True:
+                chunk = file.file.read(1024 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MAX_UPLOAD_BYTES:
+                    raise HTTPException(status_code=413, detail="Uploaded image exceeds maximum allowed size.")
+                f.write(chunk)
+
         # The official CURV template does not take age, sex, or history.
         # Those stay on the patient chart. The form fields are still accepted.
         _ = (patientId, age, sex, history)
@@ -411,12 +443,16 @@ async def analyze_xray(
         ai_result = _ai_analyze(model_path)
         report_text = ai_result.get("report", "")
         findings = ai_result.get("findings", [])
-    except requests.exceptions.RequestException as e:
-        ai_error = f"AI server error: {e}"
-    except Exception as e:  # noqa: BLE001
-        ai_error = f"Unexpected AI error: {e}"
+    except HTTPException:
+        raise
+    except requests.exceptions.RequestException:
+        logger.exception("AI server request failed")
+        ai_error = "AI model server is unavailable or timed out."
+    except Exception:  # noqa: BLE001
+        logger.exception("Unexpected AI analysis failure")
+        ai_error = "Unexpected error while analysing the chest X-ray."
     finally:
-        for path in (model_path, locals().get("film_path"), save_path):
+        for path in (model_path, film_path, save_path):
             if path and os.path.exists(path):
                 try:
                     os.remove(path)

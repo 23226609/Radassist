@@ -13,7 +13,7 @@ const userSchema = new mongoose.Schema(
     password: { type: String, required: true, minlength: 6 },
     name: { type: String, required: true, trim: true },
     email: { type: String, required: true, unique: true, lowercase: true, trim: true,
-      match: [/^[\w-.]+@([\w-]+\.)+[\w-]{2,4}$/, 'Please provide a valid email'] },
+      match: [/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/, 'Please provide a valid email'] },
     role: { type: String, required: true, enum: ROLES, default: 'doctor' },
     department: { type: String, default: 'Radiology', trim: true },
     // A patient account is tied to exactly one patient record, and sees only that patient's cases.
@@ -51,6 +51,7 @@ userSchema.methods.toSafeJSON = function () {
 
 userSchema.index({ role: 1 });
 userSchema.index({ isActive: 1 });
+userSchema.index({ patientId: 1 });
 
 module.exports = mongoose.model('User', userSchema);
 module.exports.ROLES = ROLES;

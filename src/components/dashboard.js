@@ -66,7 +66,10 @@ export async function renderDashboardPage({ target }) {
   const caseIdOf = (c) => c.caseId || c._id;
 
   let refreshing = false;
-  const listPoll = setInterval(() => refresh({ quiet: true }), 3000);
+  const listPoll = setInterval(() => {
+    if (typeof document !== "undefined" && document.hidden) return;
+    refresh({ quiet: true });
+  }, 3000);
   signal.addEventListener("abort", () => clearInterval(listPoll));
 
   async function refresh({ quiet = false } = {}) {
@@ -86,8 +89,6 @@ export async function renderDashboardPage({ target }) {
       for (const id of [...selected]) {
         if (!cases.some((c) => caseIdOf(c) === id)) selected.delete(id);
       }
-      try { stats = (await api.stats({ signal })).stats; } catch { stats = null; }
-      if (signal.aborted) return;
       online = true;
       fillDiagnoses(cases);
     } catch (err) {
@@ -139,10 +140,11 @@ export async function renderDashboardPage({ target }) {
           if (idx >= 0) state.cases[idx] = { ...state.cases[idx], ...updated };
         }
       } catch (err) {
+        diagnosisRequested.delete(id);
         console.warn("[dashboard] Azure diagnosis skipped:", err.message);
       } finally {
         diagnosisPending.delete(id);
-        render();
+        if (!signal.aborted) render();
       }
     }));
   }
@@ -181,7 +183,7 @@ export async function renderDashboardPage({ target }) {
       .catch((err) => toast(err.message || "Could not delete the selected cases."));
   }
 
-  function render() {
+  function render(refit = true) {
     const counts = {
       all: cases.length,
       requested: cases.filter((c) => caseStatus(c.status) === "requested").length,
@@ -401,12 +403,14 @@ export async function renderDashboardPage({ target }) {
     );
 
     mount(target, root);
-    const fit = fitPageSize(root.querySelector("[data-fit-rows]"), pageSize);
-    if (fit !== pageSize) {
-      const first = (page - 1) * pageSize;
-      pageSize = fit;
-      page = Math.floor(first / fit) + 1;
-      render();
+    if (refit) {
+      const fit = fitPageSize(root.querySelector("[data-fit-rows]"), pageSize);
+      if (fit !== pageSize) {
+        const first = (page - 1) * pageSize;
+        pageSize = fit;
+        page = Math.floor(first / fit) + 1;
+        render(false);
+      }
     }
   }
 

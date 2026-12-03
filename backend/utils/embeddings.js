@@ -29,14 +29,26 @@ async function embedTexts(texts) {
   const endpoint = process.env.AZURE_OPENAI_ENDPOINT.replace(/\/+$/, '');
   const url = `${endpoint}/openai/deployments/${encodeURIComponent(deployment())}/embeddings?api-version=${azureFindings.API_VERSION}`;
   const out = [];
+  const maxAttempts = process.env.NODE_ENV === 'test' ? 1 : 3;
   for (let i = 0; i < texts.length; i += BATCH) {
     const input = texts.slice(i, i + BATCH);
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'api-key': process.env.AZURE_OPENAI_KEY },
-      body: JSON.stringify({ input }),
-      signal: AbortSignal.timeout(60_000),
-    });
+    let res;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'api-key': process.env.AZURE_OPENAI_KEY },
+        body: JSON.stringify({ input }),
+        signal: AbortSignal.timeout(60_000),
+      });
+      const retryable = res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504;
+      if (!retryable || attempt === maxAttempts) break;
+      await res.body?.cancel?.().catch(() => {});
+      const retryHeader = Number(res.headers?.get?.('retry-after'));
+      const waitMs = Number.isFinite(retryHeader) && retryHeader > 0
+        ? Math.min(retryHeader * 1000, 20_000)
+        : attempt * 5_000;
+      await new Promise((r) => setTimeout(r, waitMs));
+    }
     if (!res.ok) {
       let detail = '';
       try { detail = (await res.json())?.error?.message || ''; } catch { /* not JSON */ }

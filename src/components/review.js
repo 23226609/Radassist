@@ -26,7 +26,7 @@ import { forgetCases } from "../lib/records.js";
 import { CASES_CHANGED, startAnalysisWatch } from "../lib/analysisJob.js";
 import { canEditReport, canRunAi, canExport, isReferringDoctor } from "../lib/roles.js";
 import { patientChartButton } from "../lib/chartWindow.js";
-import { laySummaryCard } from "./laySummary.js";
+import { laySummaryCard, stopReadAloud } from "./laySummary.js";
 import { reviewState, monitorAlert, teachingScore } from "./clinical.js";
 
 let reviewLive = null;
@@ -420,9 +420,19 @@ export function unwrapLegacyReport(raw) {
   return { ...raw, reportText: parsed.report };
 }
 
-// Cache of imageId -> object URL so we don't re-fetch on every render().
+// Bounded LRU cache of imageId -> object URL so we don't re-fetch on every render().
 const _imageCache = new Map();
 const _imageFlights = new Map();
+const IMAGE_CACHE_LIMIT = 8;
+
+export function clearImageCache() {
+  for (const url of _imageCache.values()) {
+    try { URL.revokeObjectURL(url); } catch { /* ignore */ }
+  }
+  _imageCache.clear();
+  _imageFlights.clear();
+}
+
 export async function resyncMachineFindings(caseId, stored) {
   if (!caseId || !stored || stored.status === "finalized") return stored;
   try {
@@ -436,12 +446,23 @@ export async function resyncMachineFindings(caseId, stored) {
 async function getImageObjectUrl(imageId) {
   if (!imageId) return null;
   const key = String(imageId);
-  if (_imageCache.has(key)) return _imageCache.get(key);
+  if (_imageCache.has(key)) {
+    const existing = _imageCache.get(key);
+    _imageCache.delete(key);
+    _imageCache.set(key, existing);
+    return existing;
+  }
   if (_imageFlights.has(key)) return _imageFlights.get(key);
   const job = (async () => {
     try {
       const blob = await api.fetchImage(key);
       const objUrl = URL.createObjectURL(blob);
+      if (_imageCache.size >= IMAGE_CACHE_LIMIT) {
+        const oldestKey = _imageCache.keys().next().value;
+        const oldestUrl = _imageCache.get(oldestKey);
+        _imageCache.delete(oldestKey);
+        try { URL.revokeObjectURL(oldestUrl); } catch { /* ignore */ }
+      }
       _imageCache.set(key, objUrl);
       return objUrl;
     } catch (err) {
@@ -553,6 +574,7 @@ export async function renderReviewPage({ target }) {
     return c?.secondOpinionState === "running";
   }
 
+  let refreshInFlight = false;
   function watchGenerating() {
     if (genPoll || signal.aborted || leaving || !(isGenerating(localCase) || placingBoxes(localCase) || secondReaderRunning())) return;
     genPoll = setInterval(() => {
@@ -560,7 +582,9 @@ export async function renderReviewPage({ target }) {
         stopGeneratingWatch();
         return;
       }
-      refreshFromServer();
+      if (refreshInFlight) return;
+      refreshInFlight = true;
+      refreshFromServer().finally(() => { refreshInFlight = false; });
     }, 2000);
   }
 
@@ -606,7 +630,8 @@ export async function renderReviewPage({ target }) {
       const caseId = getEffectiveCaseId();
       if (caseId && !reportDirty && !remarksDirty) {
         try {
-          const data = await api.getCase(caseId);
+          const data = await api.getCase(caseId, { signal });
+          if (signal.aborted || leaving) return;
           const next = data.case || data;
           const before = JSON.stringify(localCase?.pixelSpacingMm || null);
           const after = JSON.stringify(next?.pixelSpacingMm || null);
@@ -622,7 +647,7 @@ export async function renderReviewPage({ target }) {
           }
         } catch { /* the film is already on screen */ }
       }
-      render();
+      if (!signal.aborted && !leaving) render();
     });
   }
 
@@ -665,36 +690,23 @@ export async function renderReviewPage({ target }) {
     }
   }
 
-  if (!localCase) {
-    // Try fetching from server if not in cache
+  if (!localCase && state.selectedCaseId) {
+    // Deep-link: fetch this case directly instead of loading the entire case list.
     try {
-      const list = await api.listCases({});
-      state.cases = list.cases || [];
-      localCase = state.cases.find(
-        (c) => c.caseId === state.selectedCaseId || c._id === state.selectedCaseId
-      );
+      const data = await api.getCase(state.selectedCaseId, { signal });
+      localCase = data.case || data;
       if (localCase) {
-        // Normalize: ensure we have caseId for consistent handling
         state.selectedCaseId = localCase.caseId || localCase._id;
-      } else if (state.selectedCaseId) {
-        // Try to fetch the case directly from the server
-        try {
-          const data = await api.getCase(state.selectedCaseId, { signal });
-          localCase = data.case || data;
-          if (localCase) {
-            state.cases = [localCase, ...state.cases];
-            state.selectedCaseId = localCase.caseId || localCase._id;
-          }
-        } catch (err) {
-          if (isAbortError(err)) return;
-          if (err?.status === 404) {
-            leaveMissingCase();
-            return;
-          }
+        if (!state.cases.some((c) => c.caseId === localCase.caseId || c._id === localCase._id)) {
+          state.cases = [localCase, ...state.cases];
         }
       }
     } catch (err) {
       if (isAbortError(err)) return;
+      if (err?.status === 404) {
+        leaveMissingCase();
+        return;
+      }
       target.appendChild(el("p", { class: "p-8 text-red-700" }, "Backend unreachable: " + err.message));
       return;
     }
@@ -2361,15 +2373,27 @@ export async function renderReviewPage({ target }) {
         } catch (err) { toast(err.message); }
         layBusy = false; render();
       };
-      root.appendChild(el("div", { id: "patient-view-preview", class: "fixed inset-0 z-40 flex items-center justify-center bg-black/40 p-4" },
+      const closePatientView = () => {
+        stopReadAloud();
+        showPatientView = false;
+        render();
+      };
+      root.appendChild(el("div", {
+        id: "patient-view-preview",
+        role: "dialog",
+        "aria-modal": "true",
+        "aria-label": "Patient view preview",
+        class: "fixed inset-0 z-40 flex items-center justify-center bg-black/40 p-4",
+        onClick: (e) => { if (e.target === e.currentTarget) closePatientView(); },
+      },
         el("div", { class: "max-h-[85vh] w-full max-w-2xl overflow-auto rounded-xl bg-white p-3 shadow-xl" },
           el("div", { class: "mb-2 flex items-center justify-between gap-2" },
             el("p", { class: "text-xs text-slate-500" }, "Patient view (preview). The patient reads this below their endorsed report."),
-            el("button", { id: "patient-view-close", type: "button", class: btnLight, onClick: () => { showPatientView = false; render(); } }, "Close")),
+            el("button", { id: "patient-view-close", type: "button", class: btnLight, onClick: closePatientView }, "Close")),
           laySummaryCard({
             caseData: localCase,
             lang: patientLang,
-            onLang: (key) => { patientLang = key; render(); },
+            onLang: (key) => { stopReadAloud(); patientLang = key; render(); },
             onRefresh: refresh,
             onRewrite: canEditReport(state.user) ? rewrite : null,
             rewriting: layBusy,
@@ -2386,8 +2410,16 @@ export async function renderReviewPage({ target }) {
   window.addEventListener("focus", () => {
     if (!signal.aborted) refreshFromServer();
   }, { signal });
+  window.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && showPatientView) {
+      stopReadAloud();
+      showPatientView = false;
+      render();
+    }
+  }, { signal });
   window.addEventListener("message", (ev) => {
     if (signal.aborted) return;
+    if (ev.origin !== window.location.origin) return;
     const ids = [localCase?.caseId, localCase?._id].filter(Boolean).map(String);
     if (ev?.data?.type === "radassist-case-updated" && ids.includes(String(ev.data.caseId || ""))) {
       refreshFromServer();

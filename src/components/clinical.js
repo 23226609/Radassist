@@ -720,7 +720,7 @@ export async function renderMonitorPage({ target, patientId: focusId = "", embed
         );
     mount(target, wrap(
       error ? el("p", { class: "mt-1 shrink-0 bg-red-100 p-2 text-sm text-red-900" }, error) : null,
-      el("div", { class: "mt-1 grid shrink-0 grid-cols-2 items-end gap-2 text-xs lg:grid-cols-[9rem_13rem_11rem_minmax(0,1fr)]" },
+      !embedded ? el("div", { class: "mt-1 grid shrink-0 grid-cols-2 items-end gap-2 text-xs lg:grid-cols-[9rem_13rem_11rem_minmax(0,1fr)]" },
         el("label", { class: "flex flex-col gap-0.5" },
           "Ward",
           el("select", {
@@ -772,7 +772,7 @@ export async function renderMonitorPage({ target, patientId: focusId = "", embed
             }, `${patientDisplayName(p) || p.patientId} · ${p.patientId}${p.bed ? ` · ${p.bed}` : ""}`))
           )
         )
-      ),
+      ) : null,
       activePatientBar(selected, { compact: true }),
       selected
         ? el("div", { class: "mt-1 grid min-h-0 flex-1 grid-cols-[17rem_minmax(0,1fr)] gap-2 overflow-hidden" },
@@ -1039,6 +1039,10 @@ async function renderListModule(target, spec) {
         ...spec.extraPatch(rows, selected),
       });
       selected = data.patient;
+      // Clear free-text fields after saving so accidental double-clicks don't duplicate orders.
+      for (const [key, , kind] of spec.formFields) {
+        if (kind === "text") form[key] = "";
+      }
       toast("Saved on the patient chart.");
       spec.onSaved?.(selected);
     } catch (err) {

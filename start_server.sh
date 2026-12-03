@@ -5,9 +5,9 @@ pkill -f "mlx_vlm.server" 2>/dev/null
 pkill -f "uvicorn middleware:app" 2>/dev/null
 sleep 1
 
-# Force the python that ships with mlx_vlm (3.12)
-export PATH="/Users/PHY/Library/Python/3.12/bin:/usr/local/bin:$PATH"
-PY="/usr/local/bin/python3.12"
+# Prefer the python that ships with mlx_vlm (3.12), falling back to python3.
+export PATH="$HOME/Library/Python/3.12/bin:/usr/local/bin:$PATH"
+PY="${PYTHON_BIN:-$(command -v python3.12 || command -v python3)}"
 
 echo "Starting CURV AI Service..."
 
