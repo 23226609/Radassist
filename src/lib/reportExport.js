@@ -1,7 +1,6 @@
 // src/lib/reportExport.js
 // Builds a downloadable copy of the case report (plain sections → DOCX / PDF).
 
-import { Document, Packer, Paragraph, TextRun, HeadingLevel, ImageRun } from "docx";
 import { api } from "../api.js";
 import { ensureTags, reportTitle, examinationName, commentLines } from "../../shared/reportTags.js";
 import { boxesForTag } from "./findingTags.js";
@@ -588,6 +587,7 @@ const DOCX_TYPES = ["jpg", "png", "gif", "bmp"];
 
 // `images` holds one entry per film block, as prepareFilms returns it.
 export async function buildReportDocxBlob(c, { variant = "plain", images = [], signerName = "" } = {}) {
+  const { Document, Packer, Paragraph, TextRun, HeadingLevel, ImageRun } = await import("docx");
   const blocks = buildReportBlocks(c, variant, signerName);
   const children = [];
   let k = 0;

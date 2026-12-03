@@ -10,6 +10,7 @@ const { nameFieldsFrom } = require('../utils/patientName');
 const { nextPatientId } = require('../utils/patientId');
 const { normalizeRole, isTechnician } = require('../utils/roles');
 const { queueChartFindings, needsChartFindings, isStale } = require('../utils/chartFindings');
+const { parsePagination, pageMeta } = require('../utils/pagination');
 const {
   escapeRegex,
   findPatientRecord,
@@ -245,7 +246,11 @@ exports.listPatients = catchAsync(async (req, res) => {
 
   patients.sort((a, b) => new Date(b.lastCaseAt || 0) - new Date(a.lastCaseAt || 0));
 
-  res.json({ success: true, patients });
+  const pag = parsePagination(req.query);
+  const total = patients.length;
+  const pageItems = pag.enabled ? patients.slice(pag.skip, pag.skip + pag.limit) : patients;
+
+  res.json({ success: true, total, ...pageMeta(total, pag), patients: pageItems });
 });
 
 exports.createPatient = catchAsync(async (req, res, next) => {

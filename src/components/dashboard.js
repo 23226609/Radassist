@@ -353,18 +353,18 @@ export async function renderDashboardPage({ target }) {
               : filtered.total === 0
               ? el("p", { class: "p-6 text-sm text-slate-500" }, "No examinations in this list.")
               : el("div", { class: "flex min-h-0 flex-1 flex-col" },
-                  el("div", { class: "min-h-0 flex-1 overflow-x-hidden overflow-y-auto", "data-fit-rows": "" },
-                    el("table", { class: "w-full table-fixed border-collapse text-left text-xs" },
+                  el("div", { class: "min-h-0 flex-1 overflow-x-auto overflow-y-auto", "data-fit-rows": "" },
+                    el("table", { class: "w-full min-w-[820px] table-fixed border-collapse text-left text-xs" },
                       el("colgroup", {},
                         isAdmin() ? el("col", { style: { width: "2rem" } }) : null,
-                        el("col", { style: { width: "16%" } }),
-                        el("col", { style: { width: "3.25rem" } }),
+                        el("col", { style: { width: "17%" } }),
+                        el("col", { style: { width: "3.5rem" } }),
                         el("col", { style: { width: "6.75rem" } }),
-                        el("col"),
-                        el("col", { style: { width: "2.75rem" } }),
-                        el("col", { style: { width: "8.75rem" } }),
-                        el("col", { style: { width: "12%" } }),
-                        el("col", { style: { width: "8.5rem" } })
+                        el("col", { style: { width: "20%" } }),
+                        el("col", { style: { width: "3rem" } }),
+                        el("col", { style: { width: "7.75rem" } }),
+                        el("col", { style: { width: "13%" } }),
+                        el("col", { style: { width: "8.25rem" } })
                       ),
                       el("thead", { class: "bg-ha-paper text-stone-900" },
                         el("tr", {},
@@ -382,7 +382,7 @@ export async function renderDashboardPage({ target }) {
                             "Uploaded by",
                             "",
                           ].map((h) =>
-                            el("th", { class: "border border-[#d9d3bc] px-1.5 py-1 font-semibold" }, h)
+                            el("th", { class: "truncate whitespace-nowrap border border-[#d9d3bc] px-1.5 py-1 font-semibold" }, h)
                           )
                         )
                       ),

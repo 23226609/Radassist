@@ -7,6 +7,16 @@ const User = require('../models/User');
 const ApiError = require('../utils/ApiError');
 const catchAsync = require('../utils/catchAsync');
 const addAuditLog = require('../utils/auditLogger');
+const { AUTH_COOKIE_NAME, revokeToken } = require('../middleware/auth');
+
+function cookieOptions() {
+  return {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: process.env.NODE_ENV === 'production',
+    path: '/',
+  };
+}
 
 function signToken(user) {
   return jwt.sign(
@@ -14,6 +24,7 @@ function signToken(user) {
       userId: user.userId,
       role: user.role,
       name: user.name,
+      jti: crypto.randomBytes(12).toString('hex'),
     },
     process.env.JWT_SECRET,
     { expiresIn: process.env.JWT_EXPIRES_IN || '24h' }
@@ -61,6 +72,7 @@ exports.login = catchAsync(async (req, res, next) => {
   const token = signToken(user);
   await addAuditLog(user.userId, 'LOGIN', `User ${user.name} (${user.role}) logged in`);
 
+  res.cookie(AUTH_COOKIE_NAME, token, { ...cookieOptions(), maxAge: 24 * 60 * 60 * 1000 });
   res.json({ success: true, token, user: toSafeUser(user) });
 });
 
@@ -103,6 +115,8 @@ exports.me = catchAsync(async (req, res) => {
 });
 
 exports.logout = catchAsync(async (req, res) => {
+  revokeToken(req.authToken, req.authDecoded);
+  res.clearCookie(AUTH_COOKIE_NAME, cookieOptions());
   await addAuditLog(req.user.userId, 'LOGOUT', `User ${req.user.name} logged out`);
   res.json({ success: true });
 });

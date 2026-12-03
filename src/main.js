@@ -85,10 +85,10 @@ async function bootstrap() {
     }
     return;
   }
-  if (session?.token) {
+  if (session?.token || session?.user) {
     const route = routeFromHash(session.user);
     setState({
-      token: session.token,
+      token: session.token || null,
       user: session.user,
       ...route,
     }, { replaceHash: true });
@@ -99,7 +99,7 @@ async function bootstrap() {
         && state.user.role === me.user.role
         && state.user.name === me.user.name
         && state.user.patientId === me.user.patientId;
-      setSession({ token: session.token, user: me.user });
+      setSession({ token: session.token || null, user: me.user });
       if (sameUser) {
         state.user = me.user;
       } else {

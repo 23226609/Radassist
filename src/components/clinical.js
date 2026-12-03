@@ -4,11 +4,10 @@
 
 import { el, mount } from "../dom.js";
 import { api } from "../api.js";
-import { state, setPage, toast, replaceQuery } from "../state.js";
+import { state, toast, replaceQuery } from "../state.js";
 import { patientDisplayName } from "../lib/tags.js";
 import { canEditPatient, canArrangeLab } from "../lib/roles.js";
 
-const BEDS = ["4A-01", "4A-02", "4A-03", "4A-04", "4B-01", "4B-02", "4B-03", "4B-04"];
 const INPUT = "w-full rounded border border-gray-400 bg-white px-2 py-1.5 text-sm outline-none focus:border-ha-blue focus:ring-2 focus:ring-blue-200 disabled:bg-gray-100";
 const BTN = "rounded bg-ha-blue px-3 py-2 text-xs font-bold text-white hover:bg-[#074f85] disabled:opacity-40";
 
@@ -35,10 +34,6 @@ function activePatientBar(patient, { compact = false } = {}) {
 }
 
 const BEVEL = "border border-gray-400 border-b-gray-600 border-r-gray-600 bg-[#ece9d8] px-3 py-1 text-xs font-bold hover:bg-gray-200 disabled:opacity-50";
-
-function frame(title, ...body) {
-  return cmsWindow(title, el("div", { class: "mt-2 border-2 border-gray-500 bg-white p-3" }, ...body));
-}
 
 function wardOf(bed) {
   return String(bed || "").startsWith("4B") ? "4B" : String(bed || "").startsWith("4A") ? "4A" : "";
@@ -109,12 +104,6 @@ function latestObs(patient) {
   return rows[rows.length - 1] || null;
 }
 
-function sexShort(sex) {
-  if (sex === "Male") return "M";
-  if (sex === "Female") return "F";
-  return sex || "";
-}
-
 // Demonstration figure from the saved observations. It is not a hospital model score.
 export function teachingScore(obs = {}, heartRate = "") {
   const row = { ...obs };
@@ -142,29 +131,6 @@ export function teachingScore(obs = {}, heartRate = "") {
   if (review.level === "abnormal") score = Math.min(46, Math.max(22, score));
   if (review.level === "none") score = Math.min(score, 18);
   return Math.round(Math.max(4, Math.min(88, score)));
-}
-
-function qsofaLabel(review) {
-  return review.level === "urgent" ? "ALERT" : "No proxy trigger";
-}
-
-function cohortLabel(patient) {
-  const obs = latestObs(patient) || {};
-  const review = reviewState(obs, patient.heartRate);
-  const bits = [sexShort(patient.sex), patient.age ? `Age ${patient.age}` : ""].filter(Boolean);
-  const who = bits.length ? ` (${bits.join(", ")})` : "";
-  return `${patient.patientId}${who} | Teaching score: ${teachingScore(obs, patient.heartRate)}% | qSOFA: ${qsofaLabel(review)}`;
-}
-
-function inCohort(patient, filter) {
-  const review = reviewState(latestObs(patient) || {}, patient.heartRate);
-  if (filter === "alerts") return review.level === "urgent" || review.level === "abnormal";
-  if (filter === "progression") {
-    const rows = patient.observations || [];
-    if (rows.length < 6) return false;
-    return teachingScore(rows[rows.length - 1]) - teachingScore(rows[0]) >= 8;
-  }
-  return true;
 }
 
 const TREND_METRICS = [
@@ -202,109 +168,6 @@ function trendLane(metric, slots, hour, bar = "h-12") {
         });
       })
     )
-  );
-}
-
-function assessmentPreface(patient, review, stamp, hour, {
-  patients = [],
-  cohort = "all",
-  onCohort,
-  onPatient,
-  onReturn,
-  onEvaluate,
-  qaOpen,
-  onToggleQa,
-  hourScore,
-  embedded = false,
-}) {
-  const urgent = review.level === "urgent";
-  const box = urgent
-    ? "border-red-300 bg-red-50 text-red-900"
-    : "border-amber-300 bg-amber-50 text-amber-950";
-  const name = patientDisplayName(patient) || patient.patientId;
-  const counts = {
-    all: patients.length,
-    alerts: patients.filter((row) => inCohort(row, "alerts")).length,
-    progression: patients.filter((row) => inCohort(row, "progression")).length,
-  };
-  const choices = patients.filter((row) => inCohort(row, cohort) || row.patientId === patient.patientId);
-  return el("div", { class: "mb-3 space-y-2" },
-    el("div", { class: "rounded border border-teal-200 bg-teal-50 px-3 py-2 text-xs text-teal-950" },
-      "Latest resulted biomarkers linked to this patient: WBC, Lactate, CRP. Review the lab timestamps before recording a new assessment."
-    ),
-    el("div", { class: `rounded border px-3 py-2 text-xs ${box}` },
-      el("p", { class: "font-bold" },
-        "Latest saved assessment: ", review.title,
-        stamp ? ` · ${stamp}` : ""
-      ),
-      ...review.reasons.map((reason) => el("p", {}, reason)),
-      el("p", { class: "font-bold" }, "Review and acknowledge alert"),
-      el("p", { class: "font-bold" }, "Assessment due under the 4-hour monitoring plan; reassess the patient.")
-    ),
-    el("p", { class: "text-[11px] leading-relaxed text-gray-600" },
-      "Adult teaching screen: the two-criterion proxy omits mental status and is not full qSOFA or NEWS2. Negative screening does not exclude sepsis. The teaching score is calculated from the saved observations on this chart. It is not a hospital deterioration model and not a clinical probability."
-    ),
-    el("div", { class: "flex flex-wrap items-center justify-between gap-2 rounded bg-sky-100 px-3 py-2 text-xs text-sky-950" },
-      el("span", {}, `Historical H+${hour} preview — read-only. The saved current assessment is unchanged.`),
-      el("button", { type: "button", class: "font-bold underline", onClick: onReturn }, "Return to latest observations")
-    ),
-    embedded ? null : el("details", { class: "rounded border border-sky-200 bg-sky-50 text-xs", open: true },
-      el("summary", { class: "cursor-pointer px-3 py-2 font-bold text-sky-950" }, "Teaching cases — historical cohort selection and evaluation"),
-      el("div", { class: "space-y-2 border-t border-sky-200 px-3 py-2" },
-        el("p", {}, `Linked inpatient teaching cohort: ward demonstration charts (${patients.length})`),
-        el("div", { class: "flex flex-wrap items-end gap-2" },
-          el("label", { class: "flex flex-col gap-1" },
-            "Filter",
-            el("select", {
-              class: INPUT,
-              value: cohort,
-              onChange: (e) => onCohort?.(e.target.value),
-            },
-              el("option", { value: "all", selected: cohort === "all" }, `All cases (${counts.all})`),
-              el("option", { value: "alerts", selected: cohort === "alerts" }, `Deterioration alerts (${counts.alerts})`),
-              el("option", { value: "progression", selected: cohort === "progression" }, `Synthetic teaching cases (${counts.progression})`)
-            )
-          ),
-          el("label", { class: "flex min-w-[22rem] flex-1 flex-col gap-1" },
-            "Patient",
-            el("select", {
-              class: INPUT,
-              value: patient.patientId || "",
-              onChange: (e) => onPatient?.(e.target.value),
-            },
-              ...choices.map((row) => el("option", {
-                value: row.patientId,
-                selected: row.patientId === patient.patientId,
-              }, cohortLabel(row)))
-            )
-          ),
-          el("button", { type: "button", class: BTN, onClick: onEvaluate }, "Evaluate selected hour")
-        )
-      )
-    ),
-    el("div", { class: "flex flex-wrap items-center justify-between gap-3 rounded border border-gray-300 bg-white px-3 py-2 text-xs" },
-      el("div", {},
-        el("p", { class: "font-bold text-slate-900" }, name),
-        el("p", { class: "text-gray-600" },
-          patient.patientId,
-          patient.sex ? ` · ${patient.sex}` : "",
-          patient.age ? ` · Age ${patient.age}` : ""
-        )
-      ),
-      el("div", { class: "flex flex-wrap items-center gap-3" },
-        el("span", {}, "QA outcome ", el("strong", {}, qaOpen ? "Open" : "Sealed")),
-        el("span", {}, "Teaching score ", el("strong", {}, hourScore == null ? "—" : `${hourScore}%`)),
-        el("span", { class: urgent ? "rounded bg-red-600 px-2 py-0.5 font-bold text-white" : "rounded bg-amber-500 px-2 py-0.5 font-bold text-white" },
-          urgent ? "qSOFA proxy ALERT" : "qSOFA proxy"
-        ),
-        el("button", { type: "button", class: BEVEL, onClick: onToggleQa }, qaOpen ? "Hide QA review mode" : "Reveal QA review mode")
-      )
-    ),
-    qaOpen
-      ? el("p", { class: "rounded border border-gray-300 bg-gray-50 px-3 py-2 text-xs text-gray-600" },
-          "QA review mode shows the teaching score for the selected hour. The saved assessment is unchanged until you record new vitals."
-        )
-      : null
   );
 }
 
@@ -390,100 +253,6 @@ function patientPicker(patients, selectedId, onChange) {
     el("option", { value: "" }, "Select patient"),
     ...patients.map((p) => el("option", { value: p.patientId }, `${patientDisplayName(p) || p.patientId} · ${p.patientId}`))
   );
-}
-
-function openChart(id) {
-  state.selectedPatientId = id;
-  setPage("patient");
-}
-
-export async function renderBedsPage({ target }) {
-  let patients = [];
-  let error = "";
-  let busy = false;
-  let patientId = state.selectedPatientId || "";
-  let bed = "";
-  const canEdit = canEditPatient(state.user);
-
-  async function refresh() {
-    patients = await loadPatients();
-    if (!patientId && patients[0]) patientId = patients[0].patientId;
-    paint();
-  }
-
-  async function assign(status) {
-    if (!canEdit || !patientId || !bed) {
-      toast("Choose a patient and a bed.");
-      return;
-    }
-    const taken = patients.find((p) => p.bed === bed && p.patientId !== patientId && p.admissionStatus !== "discharged");
-    if (taken && status !== "discharged") {
-      toast(`${bed} is already assigned to ${patientDisplayName(taken) || taken.patientId}.`);
-      return;
-    }
-    busy = true;
-    paint();
-    try {
-      await api.updatePatient(patientId, {
-        bed: status === "discharged" ? "" : bed,
-        ward: status === "discharged" ? "" : wardOf(bed),
-        admissionStatus: status,
-      });
-      state.selectedPatientId = patientId;
-      toast(status === "discharged" ? "Patient discharged from the bed." : `Bed ${bed} updated.`);
-      await refresh();
-    } catch (err) {
-      toast(err.message || "Could not update the bed.");
-    } finally {
-      busy = false;
-      paint();
-    }
-  }
-
-  function paint() {
-    const byBed = new Map(patients.filter((p) => p.bed).map((p) => [p.bed, p]));
-    mount(target, el("div", { class: "space-y-2" },
-      error ? el("p", { class: "bg-red-100 p-3 text-red-900" }, error) : null,
-      frame("Bed Management & Inpatient Admission",
-        el("p", { class: "text-sm text-gray-600" }, "Admit, reserve, transfer, or discharge. The X-ray worklist is unchanged."),
-        canEdit ? el("div", { class: "mt-3 grid gap-2 md:grid-cols-[1fr_10rem_auto_auto_auto]" },
-          patientPicker(patients, patientId, (id) => { patientId = id; state.selectedPatientId = id; }),
-          el("select", { class: INPUT, value: bed, onChange: (e) => { bed = e.target.value; } },
-            el("option", { value: "" }, "Select bed"),
-            ...BEDS.map((id) => el("option", { value: id }, id))
-          ),
-          el("button", { class: BTN, disabled: busy, onClick: () => assign("admitted") }, "Confirm admission"),
-          el("button", { class: "rounded border border-gray-400 bg-white px-3 py-2 text-xs font-bold", disabled: busy, onClick: () => assign("reserved") }, "Reserve"),
-          el("button", { class: "rounded border border-red-300 bg-white px-3 py-2 text-xs font-bold text-red-800", disabled: busy, onClick: () => assign("discharged") }, "Discharge")
-        ) : el("p", { class: "mt-2 text-sm text-gray-500" }, "This account can view the bed board only."),
-        el("div", { class: "mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-4" },
-          ...BEDS.map((id) => {
-            const person = byBed.get(id);
-            const occupied = person && person.admissionStatus !== "discharged";
-            return el("button", {
-              type: "button",
-              class: `border p-3 text-left ${occupied ? "border-ha-blue bg-blue-50" : "border-gray-300 bg-gray-50"}`,
-              onClick: () => {
-                bed = id;
-                if (person) {
-                  patientId = person.patientId;
-                  state.selectedPatientId = person.patientId;
-                }
-                paint();
-              },
-            },
-              el("div", { class: "text-xs font-bold text-gray-500" }, wardOf(id), " · ", id),
-              el("div", { class: "mt-1 font-semibold text-slate-900" }, occupied ? (patientDisplayName(person) || person.patientId) : "Available"),
-              el("div", { class: "text-xs capitalize text-gray-600" }, occupied ? person.admissionStatus : "Empty")
-            );
-          })
-        )
-      )
-    ));
-  }
-
-  try { await refresh(); }
-  catch (err) { error = err.message; paint(); }
 }
 
 // `embedded` renders one patient's monitor (no ward worklist) for the

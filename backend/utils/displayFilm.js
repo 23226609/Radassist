@@ -34,16 +34,28 @@ function fittedSize(cols, rows) {
 function sampleRGBA(src, sw, sh, dw, dh) {
   const out = Buffer.alloc(dw * dh * 4);
   for (let y = 0; y < dh; y += 1) {
-    const sy = Math.min(sh - 1, Math.floor(((y + 0.5) * sh) / dh));
-    const srcRow = sy * sw;
+    const fy = Math.min(sh - 1, Math.max(0, ((y + 0.5) * sh) / dh - 0.5));
+    const y0 = Math.floor(fy);
+    const y1 = Math.min(sh - 1, y0 + 1);
+    const ty = fy - y0;
+    const row0 = y0 * sw;
+    const row1 = y1 * sw;
     const dstRow = y * dw;
     for (let x = 0; x < dw; x += 1) {
-      const sx = Math.min(sw - 1, Math.floor(((x + 0.5) * sw) / dw));
-      const s = (srcRow + sx) * 4;
+      const fx = Math.min(sw - 1, Math.max(0, ((x + 0.5) * sw) / dw - 0.5));
+      const x0 = Math.floor(fx);
+      const x1 = Math.min(sw - 1, x0 + 1);
+      const tx = fx - x0;
+      const i00 = (row0 + x0) * 4;
+      const i10 = (row0 + x1) * 4;
+      const i01 = (row1 + x0) * 4;
+      const i11 = (row1 + x1) * 4;
       const d = (dstRow + x) * 4;
-      out[d] = src[s];
-      out[d + 1] = src[s + 1];
-      out[d + 2] = src[s + 2];
+      for (let c = 0; c < 3; c += 1) {
+        const top = src[i00 + c] + (src[i10 + c] - src[i00 + c]) * tx;
+        const bot = src[i01 + c] + (src[i11 + c] - src[i01 + c]) * tx;
+        out[d + c] = Math.round(top + (bot - top) * ty);
+      }
       out[d + 3] = 255;
     }
   }

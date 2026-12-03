@@ -27,6 +27,7 @@ const { normalizeRole, isReferringDoctor, isTechnician, isPatient } = require('.
 const { queueLaySummary } = require('../utils/laySummary');
 const { enqueueSecondReader } = require('../utils/secondReaderJob');
 const notes = require('../utils/notificationCentre');
+const { parsePagination, pageMeta } = require('../utils/pagination');
 
 let requestRules;
 function radiologyRequest() {
@@ -243,6 +244,7 @@ exports.listCases = catchAsync(async (req, res) => {
 
   const allowedSorts = patientUser ? PATIENT_SORT_FIELDS : STAFF_SORT_FIELDS;
   const sortBy = allowedSorts.has(rawSortBy) ? rawSortBy : 'createdAt';
+  const pag = parsePagination(req.query);
 
   // Cosmos DB can't sort by indexed fields the index doesn't cover reliably;
   // do an in-memory sort to be safe across all fields.
@@ -260,9 +262,11 @@ exports.listCases = catchAsync(async (req, res) => {
     return String(av).localeCompare(String(bv)) * dir;
   });
 
-  const items = docs.map((c) => toPublicCase(c, publicCaseOpts(req, c)));
+  const total = docs.length;
+  const windowDocs = pag.enabled ? docs.slice(pag.skip, pag.skip + pag.limit) : docs;
+  const items = windowDocs.map((c) => toPublicCase(c, publicCaseOpts(req, c)));
 
-  res.json({ success: true, total: items.length, cases: items });
+  res.json({ success: true, total, ...pageMeta(total, pag), cases: items });
 });
 
 exports.getCase = catchAsync(async (req, res, next) => {

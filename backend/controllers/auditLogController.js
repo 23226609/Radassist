@@ -5,6 +5,7 @@ const AuditLog = require('../models/AuditLog');
 const ApiError = require('../utils/ApiError');
 const catchAsync = require('../utils/catchAsync');
 const addAuditLog = require('../utils/auditLogger');
+const { parsePagination, pageMeta } = require('../utils/pagination');
 
 const asString = (v) => (typeof v === 'string' ? v.trim() : '');
 
@@ -13,6 +14,8 @@ exports.listLogs = catchAsync(async (req, res) => {
   const userId = asString(req.query.userId);
   const q = asString(req.query.q);
   const sortDir = asString(req.query.sortDir) || 'desc';
+  const dir = sortDir === 'asc' ? 1 : -1;
+  const pag = parsePagination(req.query);
   const filter = {};
   if (action) filter.action = action;
   if (userId) filter.userId = userId;
@@ -21,12 +24,25 @@ exports.listLogs = catchAsync(async (req, res) => {
     filter.$or = [{ details: re }, { action: re }, { userId: re }, { affectedCaseId: re }];
   }
 
+  // Prefer indexed DB sort + skip/limit when paginated; fall back cleanly if a
+  // backend (e.g. Cosmos DB without a matching index) rejects the sort.
+  if (pag.enabled) {
+    try {
+      const [total, logs] = await Promise.all([
+        AuditLog.countDocuments(filter),
+        AuditLog.find(filter).sort({ timestamp: dir }).skip(pag.skip).limit(pag.limit).lean(),
+      ]);
+      return res.json({ success: true, total, ...pageMeta(total, pag), logs });
+    } catch {
+      // Fall through to in-memory sort below.
+    }
+  }
+
   const docs = await AuditLog.find(filter).lean();
-  docs.sort((a, b) => {
-    const dir = sortDir === 'asc' ? 1 : -1;
-    return (new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()) * dir;
-  });
-  res.json({ success: true, total: docs.length, logs: docs });
+  docs.sort((a, b) => (new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()) * dir);
+  const total = docs.length;
+  const logs = pag.enabled ? docs.slice(pag.skip, pag.skip + pag.limit) : docs;
+  res.json({ success: true, total, ...pageMeta(total, pag), logs });
 });
 
 function asIdList(body) {

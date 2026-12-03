@@ -136,18 +136,22 @@ async function test(name, fn) {
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
 
-  async function api(method, url, { token, body } = {}) {
+  async function api(method, url, { token, cookie, body } = {}) {
     const res = await fetch(base + url, {
       method,
       headers: {
         ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(cookie ? { Cookie: cookie } : {}),
       },
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
     let json = null;
     try { json = await res.json(); } catch { /* binary/empty */ }
-    return { status: res.status, body: json };
+    const setCookie = typeof res.headers.getSetCookie === 'function'
+      ? res.headers.getSetCookie()
+      : (res.headers.get('set-cookie') ? [res.headers.get('set-cookie')] : []);
+    return { status: res.status, body: json, setCookie };
   }
 
   const secret = () => crypto.randomBytes(9).toString('base64url');
@@ -317,6 +321,119 @@ async function test(name, fn) {
 
     await test('long TLD email (.hospital) accepted when creating users', async () => {
       assert.ok(accounts.admin.email.endsWith('.hospital'));
+    });
+
+    await test('login sets HttpOnly SameSite=Lax auth cookie and /api/auth/me accepts it without Bearer header', async () => {
+      const pw = secret();
+      await User.create({
+        userId: 'COOKIE-AUD',
+        username: 'aud-cookie',
+        email: 'aud-cookie@radassist.hospital',
+        name: 'Cookie Tester',
+        role: 'radiologist',
+        password: pw,
+      });
+      const loginRes = await api('POST', '/api/auth/login', { body: { username: 'aud-cookie', password: pw } });
+      assert.strictEqual(loginRes.status, 200);
+      const authCookie = loginRes.setCookie.find((c) => c.startsWith('radassist_token='));
+      assert.ok(authCookie, `expected radassist_token cookie, got: ${JSON.stringify(loginRes.setCookie)}`);
+      assert.ok(/HttpOnly/i.test(authCookie), 'auth cookie must be HttpOnly');
+      assert.ok(/SameSite=Lax/i.test(authCookie), 'auth cookie must set SameSite=Lax');
+
+      const cookiePair = authCookie.split(';')[0];
+      const meRes = await api('GET', '/api/auth/me', { cookie: cookiePair });
+      assert.strictEqual(meRes.status, 200);
+      assert.strictEqual(meRes.body.user.username, 'aud-cookie');
+
+      // Logout revokes the token immediately and clears the cookie.
+      const logoutRes = await api('POST', '/api/auth/logout', { cookie: cookiePair });
+      assert.strictEqual(logoutRes.status, 200);
+      assert.ok(logoutRes.setCookie.some((c) => c.startsWith('radassist_token=;') || /Max-Age=0/i.test(c)), 'logout should clear cookie');
+
+      const afterBearer = await api('GET', '/api/auth/me', { token: loginRes.body.token });
+      assert.strictEqual(afterBearer.status, 401, 'revoked Bearer token must be rejected');
+      const afterCookie = await api('GET', '/api/auth/me', { cookie: cookiePair });
+      assert.strictEqual(afterCookie.status, 401, 'revoked cookie token must be rejected');
+    });
+
+    await test('opt-in ?page=&limit= pagination works on /api/cases, /api/audit-logs, and /api/patients', async () => {
+      const casesAll = await api('GET', '/api/cases', { token: tokens.admin });
+      assert.strictEqual(casesAll.status, 200);
+      assert.strictEqual(casesAll.body.total, 3);
+      assert.strictEqual(casesAll.body.page, undefined, 'unpaginated response keeps legacy shape');
+
+      const casesP1 = await api('GET', '/api/cases?page=1&limit=2', { token: tokens.admin });
+      assert.strictEqual(casesP1.status, 200);
+      assert.strictEqual(casesP1.body.total, 3);
+      assert.strictEqual(casesP1.body.page, 1);
+      assert.strictEqual(casesP1.body.limit, 2);
+      assert.strictEqual(casesP1.body.pages, 2);
+      assert.strictEqual(casesP1.body.cases.length, 2);
+
+      const casesP2 = await api('GET', '/api/cases?page=2&limit=2', { token: tokens.admin });
+      assert.strictEqual(casesP2.status, 200);
+      assert.strictEqual(casesP2.body.cases.length, 1);
+
+      const logsP1 = await api('GET', '/api/audit-logs?page=1&limit=2', { token: tokens.admin });
+      assert.strictEqual(logsP1.status, 200);
+      assert.ok(logsP1.body.total >= 2);
+      assert.strictEqual(logsP1.body.logs.length, 2);
+      assert.strictEqual(logsP1.body.page, 1);
+
+      const ptsP1 = await api('GET', '/api/patients?page=1&limit=1', { token: tokens.admin });
+      assert.strictEqual(ptsP1.status, 200);
+      assert.strictEqual(ptsP1.body.patients.length, 1);
+      assert.strictEqual(ptsP1.body.page, 1);
+    });
+
+    await test('DICOM rejects Big-Endian transfer syntax and shrinkForDisplay bilinearly blends edges', async () => {
+      const dcmjs = backend('node_modules/dcmjs');
+      const { PNG } = backend('node_modules/pngjs');
+      const jpeg = backend('node_modules/jpeg-js');
+      const { prepareFilm, BIG_ENDIAN_MESSAGE } = backend('utils/dicom');
+      const { shrinkForDisplay } = backend('utils/displayFilm');
+
+      const px = new Uint16Array(4 * 4).fill(1000);
+      const buf = Buffer.from(dcmjs.data.datasetToBuffer({
+        _meta: { TransferSyntaxUID: { Value: ['1.2.840.10008.1.2.1'] } },
+        SOPClassUID: '1.2.840.10008.5.1.4.1.1.1.1',
+        SOPInstanceUID: '1.2.3.9',
+        StudyInstanceUID: '1.2.3',
+        SeriesInstanceUID: '1.2.3.4',
+        Modality: 'DX',
+        Rows: 4,
+        Columns: 4,
+        BitsAllocated: 16,
+        BitsStored: 12,
+        HighBit: 11,
+        PixelRepresentation: 0,
+        SamplesPerPixel: 1,
+        PhotometricInterpretation: 'MONOCHROME2',
+        PixelData: px.buffer,
+      }));
+      const bigEndianBuf = Buffer.from(buf.toString('latin1').replace('1.2.840.10008.1.2.1', '1.2.840.10008.1.2.2'), 'latin1');
+      assert.throws(
+        () => prepareFilm({ originalname: 'be.dcm', mimetype: 'application/dicom', buffer: bigEndianBuf, size: bigEndianBuf.length }),
+        (err) => err.message === BIG_ENDIAN_MESSAGE
+      );
+
+      // Verify bilinear resize produces valid 1600-wide JPEG from an oversized gradient PNG.
+      const img = new PNG({ width: 2000, height: 20 });
+      for (let y = 0; y < 20; y++) {
+        for (let x = 0; x < 2000; x++) {
+          const v = Math.round((x / 1999) * 255);
+          const idx = (y * 2000 + x) * 4;
+          img.data[idx] = v;
+          img.data[idx + 1] = v;
+          img.data[idx + 2] = v;
+          img.data[idx + 3] = 255;
+        }
+      }
+      const shrunk = shrinkForDisplay(PNG.sync.write(img), 'image/png');
+      assert.strictEqual(shrunk.shrunk, true);
+      const decoded = jpeg.decode(shrunk.buffer);
+      assert.strictEqual(decoded.width, 1600);
+      assert.ok(decoded.data[0] < 15 && decoded.data[(1599) * 4] > 240, 'bilinear gradient preserves tonal range');
     });
   } finally {
     await new Promise((resolve) => server.close(resolve));

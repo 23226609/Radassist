@@ -5,8 +5,10 @@
 //  - JSON-parses responses and throws { status, message } on non-2xx
 
 const BASE = "/api";
+const COOKIE_ONLY = typeof import.meta !== "undefined" && import.meta.env?.VITE_AUTH_COOKIE_ONLY === "true";
 
 function token() {
+  if (COOKIE_ONLY) return "";
   try { return JSON.parse(localStorage.getItem("radassist.auth") || "{}").token || ""; }
   catch { return ""; }
 }
@@ -15,6 +17,9 @@ export function setSession(session) {
   // session = { token, user }  or null to clear
   if (!session) {
     localStorage.removeItem("radassist.auth");
+  } else if (COOKIE_ONLY) {
+    // Cookie-only mode: keep non-sensitive user profile for fast paint; JWT stays in HttpOnly cookie.
+    localStorage.setItem("radassist.auth", JSON.stringify({ user: session.user || null }));
   } else {
     localStorage.setItem("radassist.auth", JSON.stringify(session));
   }
@@ -55,6 +60,7 @@ async function request(method, path, body, { raw, headers, signal } = {}) {
   const opts = {
     method,
     cache: "no-store",
+    credentials: "same-origin",
     headers: {
       Accept: "application/json",
       ...(headers || {}),

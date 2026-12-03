@@ -3,6 +3,7 @@
 // Supports the new findings/glossary shape and the older found/meaning/next/help summaries.
 
 import { el } from "../dom.js";
+import { toast } from "../state.js";
 import { reportDate } from "./patientReportNav.js";
 import { svgIcon } from "./icons.js";
 
@@ -556,12 +557,23 @@ function highlightGlossaryNodes(text, glossary) {
   return parts.map((part) => {
     const hit = lookup.get(part.toLowerCase());
     if (!hit) return part;
+    const showDefinition = (e) => {
+      e?.stopPropagation?.();
+      toast(`${hit.term}: ${hit.definition}`, 6000);
+    };
     return el("span", {
-      class: "glossary-term cursor-help border-b border-dotted border-ha-blue/70 text-slate-900",
+      class: "glossary-term cursor-help border-b border-dotted border-ha-blue/70 text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-300 rounded-sm",
       title: hit.definition,
       tabIndex: 0,
       role: "button",
       "aria-label": `${hit.term}: ${hit.definition}`,
+      onClick: showDefinition,
+      onKeydown: (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          showDefinition(e);
+        }
+      },
     }, part);
   });
 }

@@ -74,6 +74,34 @@ function oneLineOf(sourceReport) {
 
 const hashOf = (model, text) => crypto.createHash('sha1').update(`${model}\n${text}`).digest('hex');
 
+// Bounded in-memory cache of case embedding vectors keyed by `${model}\0${caseId}`.
+// Metadata (`caseId`, `textHash`) is still verified against CaseEmbedding so DB clears
+// or updates stay consistent, while unchanged 1536-float vectors avoid repeated Cosmos DB reads.
+const MAX_EMBEDDING_CACHE = 2000;
+const EMBED_BATCH_SIZE = 64;
+const embeddingCache = new Map();
+
+function cacheGetVector(model, caseId, textHash) {
+  const key = `${model}\0${caseId}`;
+  const entry = embeddingCache.get(key);
+  if (!entry || entry.textHash !== textHash) return null;
+  // Refresh LRU order.
+  embeddingCache.delete(key);
+  embeddingCache.set(key, entry);
+  return entry.vector;
+}
+
+function cacheSetVector(model, caseId, textHash, vector) {
+  if (!Array.isArray(vector) || !vector.length) return;
+  const key = `${model}\0${caseId}`;
+  embeddingCache.delete(key);
+  embeddingCache.set(key, { textHash, vector });
+  while (embeddingCache.size > MAX_EMBEDDING_CACHE) {
+    const oldest = embeddingCache.keys().next().value;
+    embeddingCache.delete(oldest);
+  }
+}
+
 /**
  * The imported cases whose official report is closest to the Second Reader's diagnosis, ranked by how
  * relevant their diagnosis is (same, then related) and only then by similarity. For each: one line of its
@@ -94,27 +122,74 @@ async function searchSimilarCases({ caseId, findingsText, newCaseText } = {}) {
     .lean();
   const model = embeddings.deployment();
   const candidates = rows
-    .map((row) => ({ row, text: comparableText(row.sourceReport) }))
-    .filter((c) => c.text);
+    .map((row) => {
+      const text = comparableText(row.sourceReport);
+      return text ? { row, text, textHash: hashOf(model, text) } : null;
+    })
+    .filter(Boolean);
   if (!candidates.length) return { results: [], compared: 0, note: 'There are no imported cases with an official report to compare with.' };
 
-  // Reuse the saved vectors; make the missing or changed ones, in one go with the query.
-  const saved = new Map(
-    (await CaseEmbedding.find({ caseId: { $in: candidates.map((c) => c.row.caseId) }, model }).lean())
-      .map((e) => [e.caseId, e])
-  );
-  const stale = candidates.filter((c) => saved.get(c.row.caseId)?.textHash !== hashOf(model, c.text));
-  const vectors = await embeddings.embedTexts([query, ...stale.map((c) => c.text)]);
-  const queryVector = vectors[0];
-  if (stale.length) {
-    await CaseEmbedding.bulkWrite(stale.map((c, i) => ({
-      updateOne: {
-        filter: { caseId: c.row.caseId, model },
-        update: { $set: { textHash: hashOf(model, c.text), vector: vectors[i + 1] } },
-        upsert: true,
-      },
-    })));
-    stale.forEach((c, i) => saved.set(c.row.caseId, { vector: vectors[i + 1] }));
+  // Fetch only lightweight hashes first so cached vectors are not re-transferred from Cosmos DB.
+  const metaRows = await CaseEmbedding.find({
+    caseId: { $in: candidates.map((c) => c.row.caseId) },
+    model,
+  }).select('caseId textHash').lean();
+  const dbHashByCase = new Map(metaRows.map((e) => [e.caseId, e.textHash]));
+
+  const saved = new Map();
+  const needDbVector = [];
+  const stale = [];
+  for (const c of candidates) {
+    const id = c.row.caseId;
+    if (dbHashByCase.get(id) !== c.textHash) {
+      stale.push(c);
+      continue;
+    }
+    const cached = cacheGetVector(model, id, c.textHash);
+    if (cached) {
+      saved.set(id, { vector: cached });
+    } else {
+      needDbVector.push(id);
+    }
+  }
+  if (needDbVector.length) {
+    const loaded = await CaseEmbedding.find({ caseId: { $in: needDbVector }, model })
+      .select('caseId textHash vector')
+      .lean();
+    for (const row of loaded) {
+      saved.set(row.caseId, row);
+      cacheSetVector(model, row.caseId, row.textHash, row.vector);
+    }
+  }
+
+  // Embed the query together with the first batch of stale cases, then persist each
+  // subsequent batch immediately so a mid-run rate-limit never discards earlier work.
+  let queryVector;
+  if (!stale.length) {
+    [queryVector] = await embeddings.embedTexts([query]);
+  } else {
+    const firstChunk = stale.slice(0, EMBED_BATCH_SIZE - 1);
+    const firstVectors = await embeddings.embedTexts([query, ...firstChunk.map((c) => c.text)]);
+    queryVector = firstVectors[0];
+    const persistChunk = async (chunk, vectors) => {
+      await CaseEmbedding.bulkWrite(chunk.map((c, i) => ({
+        updateOne: {
+          filter: { caseId: c.row.caseId, model },
+          update: { $set: { textHash: c.textHash, vector: vectors[i] } },
+          upsert: true,
+        },
+      })));
+      chunk.forEach((c, i) => {
+        saved.set(c.row.caseId, { vector: vectors[i] });
+        cacheSetVector(model, c.row.caseId, c.textHash, vectors[i]);
+      });
+    };
+    await persistChunk(firstChunk, firstVectors.slice(1));
+    for (let i = firstChunk.length; i < stale.length; i += EMBED_BATCH_SIZE) {
+      const chunk = stale.slice(i, i + EMBED_BATCH_SIZE);
+      const chunkVectors = await embeddings.embedTexts(chunk.map((c) => c.text));
+      await persistChunk(chunk, chunkVectors);
+    }
   }
 
   const floor = minSimilarity();

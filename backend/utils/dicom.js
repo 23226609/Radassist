@@ -6,8 +6,10 @@ const dcmjs = require('dcmjs');
 const { shrinkForDisplay } = require('./displayFilm');
 
 const COMPRESSED = /^1\.2\.840\.10008\.1\.2\.[45]/;
+const BIG_ENDIAN = '1.2.840.10008.1.2.2';
 // Shown to the technician when a film is refused, so it says what to do next.
 const COMPRESSED_MESSAGE = 'This DICOM uses a compressed transfer syntax. Please export it as uncompressed film or PNG.';
+const BIG_ENDIAN_MESSAGE = 'This DICOM uses Explicit VR Big-Endian transfer syntax, which is not supported. Please export it as Little-Endian uncompressed DICOM or PNG.';
 const MAX_EDGE = 1600;
 
 function isDicomBuffer(buffer, filename = '', mimetype = '') {
@@ -41,15 +43,58 @@ function pixelBytes(pixelData) {
   throw new Error('This DICOM has no pixel data.');
 }
 
+// DICOM Part 10 File Meta Information (group 0002) is always Explicit VR Little-Endian.
+// Checking (0002,0010) before dcmjs parses the body catches Big-Endian and compressed
+// files cleanly even if dcmjs itself would choke on the pixel/dataset byte order.
+function readMetaTransferSyntax(buffer) {
+  if (!buffer || buffer.length < 140 || buffer.slice(128, 132).toString('ascii') !== 'DICM') {
+    return '';
+  }
+  const limit = Math.min(buffer.length, 8192);
+  let offset = 132;
+  while (offset + 8 <= limit) {
+    const group = buffer.readUInt16LE(offset);
+    if (group !== 0x0002) break;
+    const elem = buffer.readUInt16LE(offset + 2);
+    const vr = buffer.toString('ascii', offset + 4, offset + 6);
+    let len;
+    let valStart;
+    if (vr === 'OB' || vr === 'OW' || vr === 'OF' || vr === 'SQ' || vr === 'UN' || vr === 'UT') {
+      if (offset + 12 > limit) break;
+      len = buffer.readUInt32LE(offset + 8);
+      valStart = offset + 12;
+    } else {
+      len = buffer.readUInt16LE(offset + 6);
+      valStart = offset + 8;
+    }
+    if (valStart + len > limit) break;
+    if (elem === 0x0010) {
+      return buffer.toString('ascii', valStart, valStart + len).replace(/\0+$/, '').trim();
+    }
+    offset = valStart + len;
+  }
+  return '';
+}
+
 function readDataset(buffer) {
+  const metaSyntax = readMetaTransferSyntax(buffer);
+  if (COMPRESSED.test(metaSyntax)) {
+    throw new Error(COMPRESSED_MESSAGE);
+  }
+  if (metaSyntax === BIG_ENDIAN) {
+    throw new Error(BIG_ENDIAN_MESSAGE);
+  }
   const copy = Buffer.from(buffer);
   const dicom = dcmjs.data.DicomMessage.readFile(copy.buffer.slice(copy.byteOffset, copy.byteOffset + copy.byteLength));
   const dataset = dcmjs.data.DicomMetaDictionary.naturalizeDataset(dicom.dict);
   // dcmjs keeps the file meta by tag number; (0002,0010) is the transfer syntax.
   // Reading it by name never matched, so this refusal never ran.
-  const syntax = dicom.meta?.['00020010']?.Value?.[0] || dicom.meta?.TransferSyntaxUID || dataset.TransferSyntaxUID || '';
-  if (COMPRESSED.test(String(syntax))) {
+  const syntax = String(dicom.meta?.['00020010']?.Value?.[0] || dicom.meta?.TransferSyntaxUID || dataset.TransferSyntaxUID || '').trim();
+  if (COMPRESSED.test(syntax)) {
     throw new Error(COMPRESSED_MESSAGE);
+  }
+  if (syntax === BIG_ENDIAN) {
+    throw new Error(BIG_ENDIAN_MESSAGE);
   }
   return dataset;
 }
@@ -65,14 +110,25 @@ function samples(dataset, raw) {
   const bytesPer = bits === 8 ? 1 : 2;
   const expected = rows * cols * channels * bytesPer;
   if (raw.length < expected) throw new Error('This DICOM pixel data is shorter than the film size.');
-  const mask = stored > 0 && stored < bits ? (1 << stored) - 1 : 0xffff;
+  const hasNarrowStore = stored > 0 && stored < bits;
+  const mask = hasNarrowStore ? (1 << stored) - 1 : 0xffff;
+  const signBit = hasNarrowStore ? (1 << (stored - 1)) : 0;
+  const signRange = hasNarrowStore ? (1 << stored) : 0;
   const values = new Float32Array(rows * cols * channels);
   const pad = firstNumber(dataset.PixelPaddingValue, null);
   for (let i = 0; i < rows * cols * channels; i += 1) {
     let n;
-    if (bits === 8) n = raw[i];
-    else n = signed ? raw.readInt16LE(i * 2) : raw.readUInt16LE(i * 2);
-    if (!signed && bits !== 8) n &= mask;
+    if (bits === 8) {
+      n = signed ? raw.readInt8(i) : raw[i];
+    } else if (signed) {
+      n = raw.readInt16LE(i * 2);
+      if (hasNarrowStore) {
+        n &= mask;
+        if (n & signBit) n -= signRange;
+      }
+    } else {
+      n = raw.readUInt16LE(i * 2) & mask;
+    }
     values[i] = n;
   }
   let frameRows = rows;
@@ -93,11 +149,11 @@ function samples(dataset, raw) {
     frameCols = trimmed.cols;
     frameValues = trimmed.values;
   }
-  if (channels !== 1) return { rows: frameRows, cols: frameCols, channels, values: frameValues };
+  if (channels !== 1) return { rows: frameRows, cols: frameCols, channels, bits, stored, values: frameValues };
   // Full-width zero rows through the chest (MIMIC-CXR blanks burned-in text).
   // The viewer shows the film with those rows left out. Edge collimation stays.
   const dropped = dropInteriorEmptyRows(frameValues, frameRows, frameCols, pad);
-  return { rows: dropped.rows, cols: frameCols, channels, values: dropped.values };
+  return { rows: dropped.rows, cols: frameCols, channels, bits, stored, values: dropped.values };
 }
 
 function edgeValue(dataset, names, fallback) {
@@ -360,24 +416,21 @@ function geometryTags(dataset) {
   };
 }
 
+function headerFromDataset(dataset) {
+  return {
+    spacing: spacingTags(dataset),
+    geometry: geometryTags(dataset),
+    view: dicomView(dataset.ViewPosition),
+    projection: projectionTags(dataset),
+    examinedAt: examinedAt(dataset),
+  };
+}
+
 function dicomHeader(buffer) {
   try {
-    const dataset = readDataset(buffer);
-    return {
-      spacing: spacingTags(dataset),
-      geometry: geometryTags(dataset),
-      view: dicomView(dataset.ViewPosition),
-      projection: projectionTags(dataset),
-      examinedAt: examinedAt(dataset),
-    };
+    return headerFromDataset(readDataset(buffer));
   } catch {
-    return {
-      spacing: spacingTags({}),
-      geometry: geometryTags({}),
-      view: '',
-      projection: projectionTags({}),
-      examinedAt: null,
-    };
+    return headerFromDataset({});
   }
 }
 
@@ -391,37 +444,66 @@ function fittedSize(cols, rows) {
   };
 }
 
-function sampleAt(values, channels, cols, rows, x, y, channel) {
-  const sx = Math.min(cols - 1, Math.max(0, x));
-  const sy = Math.min(rows - 1, Math.max(0, y));
-  return values[(sy * cols + sx) * channels + channel];
+function clampByte(n) {
+  if (n <= 0) return 0;
+  if (n >= 255) return 255;
+  return Math.round(n);
+}
+
+function bilinearSample(values, channels, cols, rows, fx, fy, channel) {
+  const cx = Math.min(cols - 1, Math.max(0, fx));
+  const cy = Math.min(rows - 1, Math.max(0, fy));
+  const x0 = Math.floor(cx);
+  const y0 = Math.floor(cy);
+  const x1 = Math.min(cols - 1, x0 + 1);
+  const y1 = Math.min(rows - 1, y0 + 1);
+  const tx = cx - x0;
+  const ty = cy - y0;
+  const v00 = values[(y0 * cols + x0) * channels + channel];
+  const v10 = values[(y0 * cols + x1) * channels + channel];
+  const v01 = values[(y1 * cols + x0) * channels + channel];
+  const v11 = values[(y1 * cols + x1) * channels + channel];
+  const top = v00 + (v10 - v00) * tx;
+  const bot = v01 + (v11 - v01) * tx;
+  return top + (bot - top) * ty;
 }
 
 function renderDicom(buffer) {
   const dataset = readDataset(buffer);
+  const header = headerFromDataset(dataset);
   const raw = pixelBytes(dataset.PixelData);
   const frame = samples(dataset, raw);
-  const { channels, values } = frame;
+  const { channels, values, bits, stored } = frame;
   const fit = fittedSize(frame.cols, frame.rows);
   const png = new PNG({ width: fit.cols, height: fit.rows, colorType: 6 });
   if (channels !== 1 && channels !== 3) {
     throw new Error('This DICOM pixel layout is not a chest-film grayscale or RGB image.');
   }
   const gray = channels === 1 ? toGray(dataset, values) : null;
+  const rgbMax = bits > 8 ? ((1 << Math.min(stored || bits, 16)) - 1) : 255;
+  const rgbScale = rgbMax > 255 ? 255 / rgbMax : 1;
+  const sameSize = fit.cols === frame.cols && fit.rows === frame.rows;
   for (let y = 0; y < fit.rows; y += 1) {
-    const sy = Math.floor(((y + 0.5) * frame.rows) / fit.rows);
+    const fy = sameSize ? y : ((y + 0.5) * frame.rows) / fit.rows - 0.5;
     for (let x = 0; x < fit.cols; x += 1) {
-      const sx = Math.floor(((x + 0.5) * frame.cols) / fit.cols);
+      const fx = sameSize ? x : ((x + 0.5) * frame.cols) / fit.cols - 0.5;
       const o = (y * fit.cols + x) * 4;
       if (gray) {
-        const g = gray[Math.min(gray.length - 1, sy * frame.cols + sx)];
+        const g = sameSize
+          ? gray[y * frame.cols + x]
+          : clampByte(bilinearSample(gray, 1, frame.cols, frame.rows, fx, fy, 0));
         png.data[o] = g;
         png.data[o + 1] = g;
         png.data[o + 2] = g;
+      } else if (sameSize) {
+        const idx = (y * frame.cols + x) * 3;
+        png.data[o] = clampByte(values[idx] * rgbScale);
+        png.data[o + 1] = clampByte(values[idx + 1] * rgbScale);
+        png.data[o + 2] = clampByte(values[idx + 2] * rgbScale);
       } else {
-        png.data[o] = sampleAt(values, 3, frame.cols, frame.rows, sx, sy, 0);
-        png.data[o + 1] = sampleAt(values, 3, frame.cols, frame.rows, sx, sy, 1);
-        png.data[o + 2] = sampleAt(values, 3, frame.cols, frame.rows, sx, sy, 2);
+        png.data[o] = clampByte(bilinearSample(values, 3, frame.cols, frame.rows, fx, fy, 0) * rgbScale);
+        png.data[o + 1] = clampByte(bilinearSample(values, 3, frame.cols, frame.rows, fx, fy, 1) * rgbScale);
+        png.data[o + 2] = clampByte(bilinearSample(values, 3, frame.cols, frame.rows, fx, fy, 2) * rgbScale);
       }
       png.data[o + 3] = 255;
     }
@@ -432,6 +514,7 @@ function renderDicom(buffer) {
     cols: frame.cols,
     width: fit.cols,
     height: fit.rows,
+    header,
   };
 }
 
@@ -457,7 +540,7 @@ function prepareFilm(file) {
   const stored = display.shrunk ? display.buffer : png;
   const asJpeg = display.shrunk;
   const base = (name.replace(/\.dcm$/i, '') || 'xray').replace(/\.(png|jpe?g)$/i, '');
-  const header = dicomHeader(buffer);
+  const header = rendered.header;
   // The stored film is the DICOM resampled to fit, so spacing grows with it.
   const rowScale = (rendered.height ? rendered.rows / rendered.height : 1) * (display.shrunk ? display.rowScale || 1 : 1);
   const colScale = (rendered.width ? rendered.cols / rendered.width : 1) * (display.shrunk ? display.colScale || 1 : 1);
@@ -485,5 +568,5 @@ function prepareFilm(file) {
 
 module.exports = {
   isDicomBuffer, dicomToPng, prepareFilm, fittedSize, dicomHeader, spacingTags,
-  dropInteriorEmptyRows, dropEdgeBlankColumns, exposedField, cropFrame, COMPRESSED_MESSAGE,
+  dropInteriorEmptyRows, dropEdgeBlankColumns, exposedField, cropFrame, COMPRESSED_MESSAGE, BIG_ENDIAN_MESSAGE,
 };

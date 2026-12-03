@@ -677,9 +677,9 @@ Patient accounts are strictly read-only (`denyPatient` / `patientReadsOwnOnly` i
 
 ### What was last verified
 
-Official `npm test`: all 40 scripts, 0 failures. That covers review and reporting (tags, confidence, boxes, export, diagnosis, the Second Reader panel), patients and cases, booking and slots, the shell menu, users, the share page, audit, the analysis job, the MIMIC import, the API, the agent, the lay summary, the patient portal, notifications, security, the login page, and the security/clinical regression suite (`test-audit-fixes.cjs`).
+Official `npm test`: all 40 scripts, 0 failures. That covers review and reporting (tags, confidence, boxes, export, diagnosis, the Second Reader panel), patients and cases, booking and slots, the shell menu, users, the share page, audit, the analysis job, the MIMIC import, the API, the agent, the lay summary, the patient portal, notifications, security, the login page, and the security/clinical/deployment regression suite (`test-audit-fixes.cjs`).
 
-`npm run build` completes. The JavaScript bundle is about 659 kB (Vite’s size hint only). `python3 -m py_compile middleware.py` succeeds.
+`npm run build` completes with zero chunk-size warnings: the main JavaScript bundle is **313 kB** (96 kB gzip) and `docx` is lazy-loaded in a separate **347 kB** chunk only when exporting a Word document. `python3 -m py_compile middleware.py` succeeds.
 
 Extra scripts, not part of `npm test`:
 
@@ -713,8 +713,11 @@ Not exercised on the live database, on purpose: a full CURV or Azure job, Endors
 ## Security
 
 - Never commit `.env`, `node_modules`, `uploads`, or `dist`.
-- Seed accounts are for local/demo use only. Build the frontend with `VITE_DEMO_MODE=false` to hide the classroom demo credentials block.
+- Seed accounts are for local/demo use only. Build the frontend with `VITE_DEMO_MODE=false` to hide the classroom demo credentials block, and see [docs/azure-findings.md](docs/azure-findings.md) for the full Azure OpenAI & production deployment checklist.
+- Authentication issues a signed `HS256` JWT (with a unique `jti`) both in the JSON response and as an `HttpOnly; SameSite=Lax` (`Secure` in production) cookie (`radassist_token`). Build with `VITE_AUTH_COOKIE_ONLY=true` to stop persisting the JWT in `localStorage`. Calling `POST /api/auth/logout` clears the cookie and immediately revokes the token's `jti` on the server until expiry.
 - Helmet is on, `JWT_SECRET` is validated at startup (≥16 chars, `HS256` pinned), and in-memory rate limits protect `/api/auth/login` and `/api/share/*`. Express and the CURV middleware both allow only the origins in `ALLOWED_ORIGINS` (local Vite and API ports by default). The middleware accepts `GET` and `POST` only, enforces a 64 MB upload cap, and supports an optional `MIDDLEWARE_SECRET` header.
+- List endpoints (`/api/cases`, `/api/audit-logs`, `/api/patients`) support opt-in server-side pagination (`?page=&limit=`) while staying backward-compatible when omitted. Case embedding retrieval caches unchanged vectors in memory and persists new embeddings batch-by-batch.
+- DICOM uploads parse the dataset in a single pass, use bilinear downsampling (in both DICOM rendering and JPEG display shrinking), properly scale 16-bit RGB and signed `BitsStored < BitsAllocated` pixels, and reject compressed or Explicit VR Big-Endian transfer syntaxes with clear messages.
 - Query parameters (`status`, `q`, `patientId`, `role`, `action`, `userId`, `sortBy`) are coerced to plain strings and allow-listed to prevent NoSQL operator injection and patient search/sort oracles. `/api/stats` caching is isolated per role/user.
 - GridFS images under `/api/images/:id` require a valid JWT and enforce role checks (technicians are blocked; referring doctors and patients may only load films for eligible finalized reports). A **share link** is the exception: `GET /api/share/:token` and `.../image` are public for that one endorsed case, with AI provenance and radiologist remarks stripped.
 - Untrusted clinical chart fields are passed in the `user` turn (never interpolated into `system` instructions) in History Reasoning and Second Reader prompts.
