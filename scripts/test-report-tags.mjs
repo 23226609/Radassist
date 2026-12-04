@@ -95,6 +95,8 @@ const NORMAL = [
   "No pleural effusion.",
   "No pleural effusion or pneumothorax.",
   "No pleural effusion or pneumothorax is present.",
+  "No focal consolidation, pleural effusion or pneumothorax is seen.",
+  "No pneumothorax or pleural effusion is identified.",
   "No focal consolidation.",
   "The cardiomediastinal silhouette is unremarkable.",
   "The trachea is midline.",

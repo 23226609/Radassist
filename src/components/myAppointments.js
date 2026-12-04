@@ -39,6 +39,7 @@ export function renderMyAppointmentsPage({ target }) {
   let rows = [];
   let loading = true;
   let error = "";
+  let selectedIdx = null;
 
   async function load() {
     try {
@@ -66,7 +67,10 @@ export function renderMyAppointmentsPage({ target }) {
             ? el("p", { class: "mt-0.5 text-xs text-slate-500" }, zh ? `已登入：${state.user.name}` : `Signed in as ${state.user.name}`)
             : null
         ),
-        rows.length
+        !loading && !error && rows.length
+        ? el("p", { class: "text-xs font-medium text-ha-blue" }, zh ? "點擊下方任何預約項目，即可查看照 X 光前注意事項及當日需帶備物品。" : "Click any appointment below to view Pre-X-ray precautions and what to bring.")
+        : null,
+      rows.length
           ? el("div", { class: "flex flex-wrap items-center gap-2 text-xs font-medium" },
             upcomingCount > 0
               ? el("span", { class: "inline-flex items-center gap-1.5 rounded-full bg-blue-50 px-3 py-1 text-blue-700 ring-1 ring-inset ring-blue-200/70" },
@@ -93,14 +97,30 @@ export function renderMyAppointmentsPage({ target }) {
             svgIcon("calendar", { size: 20 })),
           el("p", { id: "my-appointments-empty", class: "text-sm font-medium text-slate-600" }, zh ? "尚未有預約。" : "No appointments yet."))
         : null,
+      !loading && !error && rows.length
+        ? el("p", { class: "text-xs font-medium text-ha-blue" }, zh ? "點擊下方任何預約項目，即可查看照 X 光前注意事項及當日需帶備物品。" : "Click any appointment below to view Pre-X-ray precautions and what to bring.")
+        : null,
       rows.length
         ? el("div", { id: "my-appointments-list", class: "overflow-hidden rounded-xl border border-slate-200/90 bg-white shadow-sm" },
           el("div", { class: "overflow-x-auto" },
             el("table", { class: "w-full text-left text-sm" },
               el("thead", { class: "border-b border-slate-200 bg-slate-50/90 text-[11px] font-semibold uppercase tracking-wider text-slate-500" },
                 el("tr", {}, ...headers.map((h) => el("th", { class: "px-5 py-3.5 font-semibold" }, h)))),
-              el("tbody", { class: "divide-y divide-slate-100" }, ...rows.map((a) =>
-                el("tr", { class: "transition-colors hover:bg-slate-50/70", dataset: { status: a.status } },
+              el("tbody", { class: "divide-y divide-slate-100" }, ...rows.map((a, idx) => {
+                const isSelected = selectedIdx === idx;
+                return el("tr", {
+                  class: `cursor-pointer transition-colors ${isSelected ? "bg-blue-50/70" : "hover:bg-slate-50/70"}`,
+                  dataset: { status: a.status, appointmentRow: String(idx) },
+                  tabindex: "0",
+                  onClick: () => { selectedIdx = isSelected ? null : idx; paint(); },
+                  onKeydown: (e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      selectedIdx = isSelected ? null : idx;
+                      paint();
+                    }
+                  },
+                },
                   el("td", { class: "whitespace-nowrap px-5 py-4 font-semibold tabular-nums text-slate-900" }, a.date),
                   el("td", { class: "whitespace-nowrap px-5 py-4 tabular-nums text-slate-600" }, a.time),
                   el("td", { class: "px-5 py-4 font-medium text-slate-800" }, examTitle(a.view, zh)),
@@ -108,7 +128,69 @@ export function renderMyAppointmentsPage({ target }) {
                     el("span", { class: `inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold ${zh ? "" : "capitalize "}ring-1 ring-inset ${STATUS_STYLE[a.status] || "bg-slate-100 text-slate-700 ring-slate-200"}` },
                       el("span", { class: `h-1.5 w-1.5 rounded-full ${STATUS_DOT[a.status] || "bg-slate-400"}`, "aria-hidden": "true" }),
                       zh ? (STATUS_LABEL_ZH[a.status] || a.status) : a.status))
-                ))))))
+                );
+              })))))
+        : null,
+      selectedIdx !== null && rows[selectedIdx]
+        ? (() => {
+            const sel = rows[selectedIdx];
+            const dontList = zh
+              ? [
+                  "如您已懷孕或懷疑可能懷孕，請務必於照 X 光前立即通知放射技師或醫生。",
+                  "檢查前請除下頸部及胸前所有金屬物品（頸鏈、襟針、手錶、含鋼圈或金屬扣內衣）。",
+                  "避免於胸口塗抹厚重藥膏或含金屬微粒的護理用品，以免影響影像清晰度。",
+                ]
+              : [
+                  "Tell the radiographer immediately before the scan if you are pregnant or might be pregnant.",
+                  "Remove all metal items around your neck and chest (necklaces, pins, watches, underwire or metal-clasp bras).",
+                  "Avoid thick chest ointments or metallic powders before the exam so the X-ray image stays clear.",
+                ];
+            const bringList = zh
+              ? [
+                  "香港身份證或有效身份證明文件（核對病人編號及出生日期）。",
+                  "醫生轉介信或預約確認資料（如適用）。",
+                  "過往胸部 X 光舊片或報告（如有，方便醫生對比變化）。",
+                  "建議穿著寬鬆、無金屬拉鍊或鈕扣、方便更換的上衣。",
+                ]
+              : [
+                  "Your HKID or valid photo ID (for identity and patient number check-in).",
+                  "Your doctor's referral form or appointment confirmation (if applicable).",
+                  "Any prior chest X-ray films or reports, if available for comparison.",
+                  "Wear loose, comfortable clothing without metal zippers or buttons.",
+                ];
+            return el("section", {
+              id: "appointment-prep-card",
+              class: "rounded-xl border border-blue-200 bg-white p-5 shadow-sm",
+            },
+              el("div", { class: "flex flex-wrap items-start justify-between gap-2 border-b border-slate-200 pb-3" },
+                el("div", {},
+                  el("h2", { class: "text-base font-bold text-ha-blue" },
+                    zh ? `檢查前須知與準備清單 — ${examTitle(sel.view, true)}` : `Pre-X-ray Preparation & Checklist — ${examTitle(sel.view, false)}`),
+                  el("p", { class: "mt-0.5 text-xs text-slate-500" },
+                    zh ? `預約時間：${sel.date} ${sel.time} · 請於預約時間前 15 分鐘到達放射科登記處報到` : `Scheduled: ${sel.date} at ${sel.time} · Please arrive 15 minutes early at Radiology Reception`)
+                ),
+                el("button", {
+                  type: "button",
+                  class: "rounded border border-slate-300 px-2.5 py-1 text-xs font-semibold text-slate-600 hover:bg-slate-50",
+                  onClick: () => { selectedIdx = null; paint(); },
+                }, zh ? "關閉" : "Close")
+              ),
+              el("div", { class: "mt-4 grid gap-4 md:grid-cols-2" },
+                el("div", { class: "rounded-lg border border-amber-200 bg-amber-50/60 p-4" },
+                  el("h3", { class: "text-xs font-bold uppercase tracking-wide text-amber-900" },
+                    zh ? "檢查前注意事項（請勿佩戴／需提前告知）" : "Before Your X-ray (Important Precautions)"),
+                  el("ul", { class: "mt-2 list-disc space-y-1.5 pl-4 text-xs leading-5 text-amber-950" },
+                    ...dontList.map((item) => el("li", {}, item)))
+                ),
+                el("div", { class: "rounded-lg border border-sky-200 bg-sky-50/60 p-4" },
+                  el("h3", { class: "text-xs font-bold uppercase tracking-wide text-sky-900" },
+                    zh ? "當日需帶備物品" : "What to Bring"),
+                  el("ul", { class: "mt-2 list-disc space-y-1.5 pl-4 text-xs leading-5 text-sky-950" },
+                    ...bringList.map((item) => el("li", {}, item)))
+                )
+              )
+            );
+          })()
         : null,
       !loading && !error && rows.length
         ? el("p", { class: "text-xs text-slate-500" }, zh ? "已完成的X光報告經放射科醫生審核後，會顯示於「我的報告」內。" : "Completed X-ray reports appear under My reports once reviewed and endorsed by a radiologist.")

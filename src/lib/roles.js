@@ -54,7 +54,7 @@ export function canArrangeLab(user) {
 
 export function canEditPatient(user) {
   const r = roleOf(user);
-  return r === "technician" || r === "radiologist" || r === "admin";
+  return r === "doctor" || r === "radiologist" || r === "admin";
 }
 
 export function canEditReport(user) {

@@ -45,70 +45,6 @@ const ZONES = {
 };
 const ZONE_KEYS = Object.keys(ZONES);
 
-const SYSTEM_PROMPT = `You summarise a chest X-ray report for a radiologist's review screen.
-
-Return ONLY a JSON object of the form:
-{"diagnosis":"...","findings":[{"label":"...","detail":"...","location":"...","size":"...","pattern":"...","imageSupport":0.0,"severity":"normal|minor|significant","zone":"...","bbox":[left,top,width,height]}]}
-
-Rules:
-- "diagnosis" is a short worklist label: 3–8 words, at most 50 characters.
-  Use a noun phrase such as "Mild cardiomegaly" or "Right lower-lobe consolidation".
-  Never write a sentence. Never start with "The chest X-ray". Never truncate mid-word.
-  Use a normal/negative label only when the report itself says the study is
-  normal or has no acute finding. Never replace a named abnormality with a
-  stock normal phrase.
-- Read the Findings section and the Impression or Conclusion section as one report.
-  A sentence that appears only under Impression is still a finding and still needs a box.
-  Also read a "Clinician-added findings" section when it is present.
-  Ignore Thinking, reasoning, and Radiologist remarks.
-- Return one finding for every distinct positive observation in those sections,
-  up to 12, most important first. A sentence that only says something is
-  absent ("no pleural effusion", "without edema", "no pneumothorax") is not
-  its own finding and is not given a box.
-- Two sentences may share one finding only when they describe the same
-  observation in the same place. Do not hide a separate positive observation
-  inside another finding's detail, and do not drop one because it was added later.
-- Never emit two findings with the same label.
-- A unilateral white-out / opaque hemithorax is ONE finding. Do not add a
-  second card that only says the opposite lung is clear; put that in "detail".
-- "label" is a short clinical phrase under 60 characters, e.g. "Clear lung fields" or "Cardiomegaly".
-- "detail" is one sentence quoting what the report says.
-- "location" is the anatomy in the report's own words, or "" if it does not say.
-- "size" is a measurement only if the report states one, otherwise "".
-- "pattern" is exactly one of: ${PATTERNS.join(', ')}.
-- "imageSupport" is 0 to 1 for how clearly the ATTACHED X-ray shows this
-  finding. Use this rubric, not a polite 1.0:
-    0.25 region poorly seen or the finding is not visible on the film
-    0.45 possible / subtle / only faintly suggested
-    0.65 visible and consistent with the report
-    0.80 clearly visible
-    0.90 reserved for an unmistakable sign (large pneumothorax, obvious
-         device, large effusion). Never use ≥ 0.90 for a routine "normal".
-  If no image is attached, omit imageSupport.
-- "severity" is "normal" when the sentence says the anatomy is clear, normal,
-  or absent, including "no pleural effusion" and "without edema". A positive
-  abnormality, device, fracture, or measurement is never "normal": use
-  "minor" or "significant".
-- "zone" is exactly one of: ${ZONE_KEYS.join(', ')}.
-  Pick the zone using the PATIENT's right/left as stated in the report, not
-  the viewer's right/left. Use "both_lungs" for bilateral lung findings,
-  "heart" for cardiac silhouette / cardiomegaly, "pulmonary_vessels" for
-  vascular/edema findings, and "whole_chest" only when nothing more specific
-  applies.
-- "bbox" is [left, top, width, height] as percentages of the radiograph
-  (0-100), origin at the top-left of the film. On a standard PA/AP chest
-  X-ray the patient's RIGHT is on the VIEWER'S LEFT.
-  If an image is attached, LOOK AT THE IMAGE and draw each box over the
-  actual anatomy that finding refers to (heart over the heart shadow, lungs
-  over the lung fields, diaphragm over the hemidiaphragms). Do not stack
-  identical small boxes in a corner. A bilateral finding may be one box
-  spanning both sides. Minimum box size 8% in each direction.
-- Only use information present in the report. Never invent a finding.
-- If the report describes an entirely normal study, return a single finding
-  summarising that, with a box over the whole thorax.
-- Do not copy example phrases. The diagnosis and labels must come from the
-  report in front of you.`;
-
 function isConfigured() {
   return Boolean(
     process.env.AZURE_OPENAI_ENDPOINT &&
@@ -480,36 +416,6 @@ async function chatJson(systemPrompt, userContent, maxTokens, temperature = 0.3)
   }
 }
 
-/**
- * Summarise a report into structured findings, using the X-ray pixels when
- * available so each card can sit over the matching anatomy.
- * @param {string} reportText
- * @param {{ buffer: Buffer, contentType?: string } | null} [image]
- * @returns {Promise<{ findings: Array<object>, diagnosis: string }>}
- */
-async function summariseFindings(reportText, image = null) {
-  const text = clinicalReportText(reportText);
-  if (!text) throw new Error('This case has no report text to summarise.');
-
-  const dataUrl = toDataUrl(image);
-  const instruction = `${text}\n\nPlace a box for every distinct observation in Findings and in Impression. The attached image is this case's chest X-ray.`;
-  const userContent = dataUrl
-    ? [
-        { type: 'text', text: instruction },
-        { type: 'image_url', image_url: { url: dataUrl } },
-      ]
-    : instruction;
-
-  const parsed = await chatJson(SYSTEM_PROMPT, userContent, 2000);
-  const findings = parseFindingsList(parsed);
-  const diagnosis = pickDiagnosis(
-    parseDiagnosis(parsed?.diagnosis) || parseDiagnosis(findings[0]?.label),
-    findings,
-    text
-  );
-  return { findings, diagnosis };
-}
-
 const TAG_PROMPT = `You place boxes on a chest X-ray for a radiologist's review screen.
 
 The user message lists sentences of an already-written report. Each has a "key".
@@ -701,7 +607,6 @@ async function classifySentences(sentences, isNormal = () => false) {
 }
 
 module.exports = {
-  summariseFindings,
   summariseDiagnosis,
   summariseChartFindings,
   classifySentences,

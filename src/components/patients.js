@@ -598,7 +598,7 @@ export async function renderPatientPage({ target, patientId: givenId = "", embed
         paint();
         return;
       }
-      await api.requestExam({
+      const res = await api.requestExam({
         patientId: patient.patientId,
         day: bookedDay,
         time: bookedTime,
@@ -609,7 +609,11 @@ export async function renderPatientPage({ target, patientId: givenId = "", embed
       });
       booking = false;
       await load();
-      toast(`Chest X-ray booked for ${longDay(bookedDay)} at ${bookedTime}.`);
+      if (res?.recentExamWarning?.message) {
+        toast(`Booked — Note: ${res.recentExamWarning.message}`);
+      } else {
+        toast(`Chest X-ray booked for ${longDay(bookedDay)} at ${bookedTime}.`);
+      }
     } catch (err) {
       toast(err.message || "Could not book the X-ray.");
       if (booking) loadSlots();

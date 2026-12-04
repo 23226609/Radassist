@@ -392,26 +392,32 @@ export const VARIANTS = ["plain", "films"];
 export function buildReportBlocks(c = {}, variant = "plain", signerName = "") {
   const s = buildReportSections(c, signerName);
   const base = ensureTags(c || {});
+  const endorsed = c?.status === "finalized";
   const patient = [s.patientId && `Patient ${s.patientId}`, s.age && `${s.age} years`, s.sex].filter(Boolean).join(" · ");
   const blocks = [
-    { type: "title", text: s.title },
-    { type: "line", text: `Case ${s.caseId}`, italic: true },
+    { type: "title", text: s.title, status: endorsed ? "FINALIZED" : "DRAFT" },
+    { type: "line", text: `Case ${s.caseId}`, italic: true, role: "case-id" },
   ];
-  if (patient) blocks.push({ type: "line", text: patient });
-  if (s.history) blocks.push({ type: "line", text: `Clinical history: ${s.history}` });
+  if (patient) blocks.push({ type: "line", text: patient, role: "patient-line" });
+  if (s.history) blocks.push({ type: "line", text: `Clinical history: ${s.history}`, role: "history-line" });
   blocks.push({ type: "blank" });
   for (const f of s.header) blocks.push({ type: "field", label: f.label, value: f.value });
   blocks.push({ type: "blank" });
   if (variant !== "films") blocks.push({ type: "film", heading: "Chest X-ray", overlay: null });
-  if (s.layout) blocks.push(...s.layout);
-  else for (const text of (s.body || "(No report text)").split("\n")) blocks.push(text ? { type: "line", text } : { type: "blank" });
-  blocks.push({ type: "blank" }, { type: "line", text: `Date: ${s.signOff.date}` });
-  if (!s.tagged) blocks.push({ type: "line", text: `Reporting doctor: ${s.signOff.doctor}` });
+  if (s.layout) {
+    // Drop the trailing raw doctor name line from layoutBlocks for visual exports;
+    // the structured signoff footer below displays doctor + date + signature once cleanly.
+    const bodyBlocks = s.layout.slice();
+    if (bodyBlocks.length >= 2 && bodyBlocks[bodyBlocks.length - 1].text === s.signOff.doctor && bodyBlocks[bodyBlocks.length - 2].type === "blank") {
+      bodyBlocks.splice(bodyBlocks.length - 2, 2);
+    }
+    blocks.push(...bodyBlocks);
+  } else {
+    for (const text of (s.body || "(No report text)").split("\n")) blocks.push(text ? { type: "line", text } : { type: "blank" });
+  }
   blocks.push(
     { type: "blank" },
-    { type: "section", text: "Signature" },
-    { type: "signature", text: s.signOff.doctor },
-    { type: "line", text: "______________________________" },
+    { type: "signature", text: endorsed ? s.signOff.doctor : "Pending radiologist endorsement", date: s.signOff.date, endorsed },
   );
 
   if (variant === "films") {
@@ -587,27 +593,100 @@ const DOCX_TYPES = ["jpg", "png", "gif", "bmp"];
 
 // `images` holds one entry per film block, as prepareFilms returns it.
 export async function buildReportDocxBlob(c, { variant = "plain", images = [], signerName = "" } = {}) {
-  const { Document, Packer, Paragraph, TextRun, HeadingLevel, ImageRun } = await import("docx");
+  const {
+    Document, Packer, Paragraph, TextRun, HeadingLevel, ImageRun,
+    Table, TableRow, TableCell, WidthType, BorderStyle, ShadingType,
+  } = await import("docx");
   const blocks = buildReportBlocks(c, variant, signerName);
   const children = [];
   let k = 0;
+
+  const metaFields = [];
+  const flushMetaTable = () => {
+    if (!metaFields.length) return;
+    const rows = [];
+    for (let i = 0; i < metaFields.length; i += 2) {
+      const pair = [metaFields[i], metaFields[i + 1]];
+      rows.push(new TableRow({
+        children: pair.map((item) => new TableCell({
+          width: { size: 50, type: WidthType.PERCENTAGE },
+          shading: { type: ShadingType.CLEAR, fill: "F8FAFC" },
+          margins: { top: 80, bottom: 80, left: 120, right: 120 },
+          borders: {
+            top: { style: BorderStyle.SINGLE, size: 4, color: "E2E8F0" },
+            bottom: { style: BorderStyle.SINGLE, size: 4, color: "E2E8F0" },
+            left: { style: BorderStyle.SINGLE, size: 4, color: "E2E8F0" },
+            right: { style: BorderStyle.SINGLE, size: 4, color: "E2E8F0" },
+          },
+          children: item ? [new Paragraph({
+            spacing: { after: 0 },
+            children: [
+              new TextRun({ text: `${item.label}: `, bold: true, size: 18, color: "475569" }),
+              new TextRun({ text: String(item.value || ""), size: 18, color: "0F172A" }),
+            ],
+          })] : [new Paragraph({ text: "" })],
+        })),
+      }));
+    }
+    children.push(new Table({ width: { size: 100, type: WidthType.PERCENTAGE }, rows }));
+    children.push(new Paragraph({ spacing: { after: 120 }, text: "" }));
+    metaFields.length = 0;
+  };
+
+  let inSection = "";
   for (const b of blocks) {
-    if (b.type === "title") children.push(new Paragraph({ text: b.text, heading: HeadingLevel.HEADING_1 }));
-    else if (b.type === "heading") children.push(new Paragraph({ text: b.text, heading: HeadingLevel.HEADING_2 }));
-    else if (b.type === "section") children.push(new Paragraph({ children: [new TextRun({ text: b.text, bold: true })] }));
-    else if (b.type === "field") {
-      children.push(new Paragraph({ children: [new TextRun({ text: `${b.label}: `, bold: true }), new TextRun({ text: b.value })] }));
+    if (b.type === "field") {
+      metaFields.push(b);
+      continue;
+    }
+    if (b.type !== "blank") flushMetaTable();
+
+    if (b.type === "title") {
+      children.push(new Paragraph({
+        heading: HeadingLevel.HEADING_1,
+        spacing: { after: 80 },
+        border: { bottom: { style: BorderStyle.SINGLE, size: 12, color: "0964A9" } },
+        children: [
+          new TextRun({ text: b.text, bold: true, size: 32, color: "0964A9" }),
+          b.status ? new TextRun({ text: `   [${b.status}]`, bold: true, size: 18, color: b.status === "FINALIZED" ? "15803D" : "B45309" }) : new TextRun(""),
+        ],
+      }));
+    } else if (b.type === "heading") {
+      children.push(new Paragraph({
+        heading: HeadingLevel.HEADING_2,
+        spacing: { before: 160, after: 80 },
+        children: [new TextRun({ text: b.text, bold: true, size: 24, color: "0F172A" })],
+      }));
+    } else if (b.type === "section") {
+      inSection = b.text;
+      children.push(new Paragraph({
+        spacing: { before: 140, after: 60 },
+        children: [new TextRun({ text: b.text, bold: true, size: 22, color: "0964A9" })],
+      }));
     } else if (b.type === "signature") {
-      children.push(new Paragraph({ children: [new TextRun({ text: b.text, italics: true, size: 36, font: "Times New Roman" })] }));
+      children.push(new Paragraph({
+        spacing: { before: 200, after: 40 },
+        border: { top: { style: BorderStyle.SINGLE, size: 6, color: "CBD5E1" } },
+        children: [
+          new TextRun({ text: "Reported by: ", bold: true, size: 20, color: "475569" }),
+          new TextRun({ text: b.text, italics: true, size: 24, color: "0F172A", font: "Times New Roman" }),
+          b.date ? new TextRun({ text: `    |    Date: ${b.date}`, size: 20, color: "475569" }) : new TextRun(""),
+        ],
+      }));
     } else if (b.type === "pagebreak") {
       children.push(new Paragraph({ text: "", pageBreakBefore: true }));
-    } else if (b.type === "blank") children.push(new Paragraph({ text: "" }));
-    else if (b.type === "film") {
+    } else if (b.type === "blank") {
+      if (!metaFields.length) children.push(new Paragraph({ spacing: { after: 60 }, text: "" }));
+    } else if (b.type === "film") {
       const film = images[k++];
       if (!usable(film, DOCX_TYPES)) continue;
-      const box = fitImageBox(film.width, film.height, 520, 400);
-      children.push(new Paragraph({ text: b.heading, heading: HeadingLevel.HEADING_2 }));
+      const box = fitImageBox(film.width, film.height, 440, 310);
       children.push(new Paragraph({
+        spacing: { before: 100, after: 60 },
+        children: [new TextRun({ text: b.heading, bold: true, size: 20, color: "334155" })],
+      }));
+      children.push(new Paragraph({
+        spacing: { after: 120 },
         children: [new ImageRun({
           type: film.type,
           data: film.bytes,
@@ -615,8 +694,22 @@ export async function buildReportDocxBlob(c, { variant = "plain", images = [], s
           altText: { name: b.heading, title: b.heading, description: "Chest X-ray" },
         })],
       }));
-    } else children.push(new Paragraph({ children: [new TextRun({ text: b.text, italics: Boolean(b.italic) })] }));
+    } else if (inSection === "COMMENT") {
+      children.push(new Paragraph({
+        shading: { type: ShadingType.CLEAR, fill: "EFF6FF" },
+        border: { left: { style: BorderStyle.SINGLE, size: 18, color: "0964A9" } },
+        indent: { left: 140 },
+        spacing: { before: 40, after: 80 },
+        children: [new TextRun({ text: b.text, bold: true, size: 21, color: "0F172A" })],
+      }));
+    } else {
+      children.push(new Paragraph({
+        spacing: { after: 50 },
+        children: [new TextRun({ text: b.text, italics: Boolean(b.italic), size: 20, color: "1E293B" })],
+      }));
+    }
   }
+  flushMetaTable();
   return Packer.toBlob(new Document({ sections: [{ properties: {}, children }] }));
 }
 
@@ -709,47 +802,208 @@ function jpegImageObject(film) {
   return concatBytes([enc.encode(header), jpeg, enc.encode("\nendstream")]);
 }
 
-export const PAGE = { width: 595, height: 842, margin: 50 };
-const leadingOf = (size) => (size > 13 ? 22 : 14);
-const MAX_FILM_H = 360;
+export const PAGE = { width: 595, height: 842, margin: 44 };
+const leadingOf = (size) => (size > 14 ? 20 : size >= 11 ? 14 : 13);
+const MAX_FILM_H = 340;
 
-// Turns blocks into positioned lines and images, one page at a time.
+function wrapWidth(text, widthChars) {
+  return wrapPlain(text, widthChars);
+}
+
+// Structured hospital-style PDF layout:
+// - Top HA Blue accent bar + Title + DRAFT/FINALIZED pill
+// - When variant === "plain" has a film, metadata card sits on the left and the
+//   clean X-ray sits neatly on the right so single-study reports fit on 1 page.
+// - FINDINGS use clean spacing, COMMENT sits in a shaded blue callout box, and
+//   Signature + Date sit cleanly once in the footer.
 function layoutPdf(blocks, images) {
   const contentWidth = PAGE.width - PAGE.margin * 2;
-  const items = [];
-  let k = 0;
-  for (const b of blocks) {
-    if (b.type === "title") for (const t of wrapPlain(b.text, 60)) items.push({ kind: "text", text: t, font: "F2", size: 16 });
-    else if (b.type === "heading") for (const t of wrapPlain(b.text, 80)) items.push({ kind: "text", text: t, font: "F2", size: 12 });
-    else if (b.type === "section" || b.type === "signature") for (const t of wrapPlain(b.text, 90)) items.push({ kind: "text", text: t, font: b.type === "section" ? "F2" : "F1", size: 11 });
-    else if (b.type === "field") for (const t of wrapPlain(`${b.label}: ${b.value}`, 90)) items.push({ kind: "text", text: t, font: "F1", size: 11 });
-    else if (b.type === "blank") items.push({ kind: "text", text: "", font: "F1", size: 11 });
-    else if (b.type === "pagebreak") items.push({ kind: "break" });
-    else if (b.type === "rasterlines") {
-      // Text the PDF's built-in font cannot draw (Chinese), already drawn as one small image per line.
-      for (const line of b.lines) items.push({ kind: "image", film: line.film, w: line.w, h: line.h, gap: b.gap ?? 0 });
-    }
-    else if (b.type === "film") {
-      const film = images[k++];
-      if (!usable(film, ["jpg"])) continue;
-      const box = fitImageBox(film.width, film.height, contentWidth, MAX_FILM_H);
-      for (const t of wrapPlain(b.heading, 80)) items.push({ kind: "text", text: t, font: "F2", size: 12, keep: true });
-      items.push({ kind: "image", film, w: box.width, h: box.height });
-    } else for (const t of wrapPlain(b.text, 90)) items.push({ kind: "text", text: t, font: "F1", size: 11 });
-  }
-
   const pages = [];
   let page = { ops: [] };
   let y = PAGE.height - PAGE.margin;
-  const newPage = () => {
-    pages.push(page);
+
+  const startPage = (firstPage = false) => {
     page = { ops: [] };
+    // Subtle HA Blue top accent bar on page 1
+    if (firstPage) {
+      page.ops.push({ kind: "rect", x: 0, y: PAGE.height - 6, w: PAGE.width, h: 6, fill: [0.035, 0.392, 0.663] });
+    }
     y = PAGE.height - PAGE.margin;
   };
-  const heightOf = (it) => (it.kind === "image" ? it.h + (it.gap ?? 8) : leadingOf(it.size));
+  const pushPage = () => {
+    pages.push(page);
+    startPage(false);
+  };
+  startPage(true);
+
+  const ensureSpace = (need) => {
+    if (y - need < PAGE.margin + 18 && page.ops.length) pushPage();
+  };
+
+  // Detect whether this is a standard "plain" report with a single hero film right after metadata
+  const heroFilmIdx = blocks.findIndex((b) => b.type === "film" && !b.overlay);
+  const hasHeroFilm = heroFilmIdx > 0 && usable(images[0], ["jpg"]);
+  let k = 0;
+
+  // Render hero block (Title + Status + 2-column Metadata/X-ray) if standard report
+  let idx = 0;
+  if (blocks[0]?.type === "title") {
+    const titleBlock = blocks[0];
+    page.ops.push({ kind: "text", text: titleBlock.text, font: "F2", size: 17, x: PAGE.margin, y: y - 15, color: [0.059, 0.090, 0.165] });
+    if (titleBlock.status) {
+      const isFinal = titleBlock.status === "FINALIZED";
+      const badgeW = isFinal ? 68 : 54;
+      const bx = PAGE.width - PAGE.margin - badgeW;
+      page.ops.push({
+        kind: "rect", x: bx, y: y - 17, w: badgeW, h: 16,
+        fill: isFinal ? [0.863, 0.988, 0.906] : [0.996, 0.953, 0.780],
+        stroke: isFinal ? [0.525, 0.937, 0.675] : [0.988, 0.827, 0.302],
+        lw: 0.6,
+      });
+      page.ops.push({
+        kind: "text", text: titleBlock.status, font: "F2", size: 8,
+        x: bx + (isFinal ? 10 : 12), y: y - 12,
+        color: isFinal ? [0.086, 0.396, 0.204] : [0.706, 0.325, 0.035],
+      });
+    }
+    y -= 24;
+    idx = 1;
+
+    // Collect top metadata lines (case-id, patient-line, history-line) and fields up to the film/body
+    const metaLines = [];
+    const fields = [];
+    while (idx < blocks.length) {
+      const b = blocks[idx];
+      if (b.type === "film" || b.type === "section" || b.type === "heading" || b.type === "pagebreak") break;
+      if (b.type === "field") fields.push(b);
+      else if (b.type === "line" && b.text) metaLines.push(b.text);
+      idx++;
+    }
+
+    // Draw divider under title
+    page.ops.push({ kind: "line", x1: PAGE.margin, y1: y + 2, x2: PAGE.width - PAGE.margin, y2: y + 2, color: [0.80, 0.84, 0.88], lw: 0.75 });
+    y -= 10;
+
+    if (hasHeroFilm) {
+      // Side-by-side: Metadata card on left (286pt), Clean X-ray on right (205pt)
+      const film = images[k++];
+      if (blocks[idx]?.type === "film") idx++;
+      const leftW = 286;
+      const rightW = contentWidth - leftW - 14;
+      const rightX = PAGE.margin + leftW + 14;
+      const filmBox = fitImageBox(film.width, film.height, rightW - 8, 200);
+
+      // Prepare wrapped metadata lines inside left card
+      const cardRows = [];
+      for (const ml of metaLines) {
+        for (const w of wrapWidth(ml, 52)) cardRows.push({ text: w, bold: ml.startsWith("Patient ") });
+      }
+      for (const f of fields) {
+        if (f.label === "Report title") continue; // Shown as the section heading right below
+        for (const w of wrapWidth(`${f.label}: ${f.value}`, 52)) cardRows.push({ text: w, label: f.label });
+      }
+      const cardH = Math.max(filmBox.height + 22, cardRows.length * 12.5 + 16);
+
+      // Left metadata card background
+      page.ops.push({ kind: "rect", x: PAGE.margin, y: y - cardH, w: leftW, h: cardH, fill: [0.973, 0.980, 0.988], stroke: [0.820, 0.851, 0.890], lw: 0.6 });
+      let cy = y - 14;
+      for (const r of cardRows) {
+        page.ops.push({ kind: "text", text: r.text, font: r.bold ? "F2" : "F1", size: 9, x: PAGE.margin + 9, y: cy, color: [0.118, 0.161, 0.231] });
+        cy -= 12.5;
+      }
+
+      // Right X-ray frame
+      const frameH = filmBox.height + 18;
+      page.ops.push({ kind: "rect", x: rightX, y: y - frameH, w: rightW, h: frameH, fill: [0.059, 0.090, 0.165], stroke: [0.200, 0.255, 0.333], lw: 0.8 });
+      page.ops.push({ kind: "text", text: "Chest X-ray", font: "F2", size: 8.5, x: rightX + 8, y: y - 11, color: [0.886, 0.910, 0.941] });
+      const imgX = rightX + (rightW - filmBox.width) / 2;
+      const imgY = y - 15 - filmBox.height;
+      page.ops.push({ kind: "image", film, x: imgX, y: imgY, w: filmBox.width, h: filmBox.height });
+
+      y -= Math.max(cardH, frameH) + 14;
+    } else if (metaLines.length || fields.length) {
+      // Full-width 2-column metadata card (used by Finding Films variant & Patient PDF)
+      const topRows = metaLines.flatMap((ml) => wrapWidth(ml, 92));
+      const pairs = [];
+      for (let p = 0; p < fields.length; p += 2) pairs.push([fields[p], fields[p + 1]]);
+      const cardH = (topRows.length * 13) + (pairs.length * 13) + (topRows.length && pairs.length ? 18 : 12);
+      page.ops.push({ kind: "rect", x: PAGE.margin, y: y - cardH, w: contentWidth, h: cardH, fill: [0.973, 0.980, 0.988], stroke: [0.820, 0.851, 0.890], lw: 0.6 });
+      let cy = y - 14;
+      for (const t of topRows) {
+        page.ops.push({ kind: "text", text: t, font: t.startsWith("Patient ") ? "F2" : "F1", size: 9.5, x: PAGE.margin + 10, y: cy, color: [0.118, 0.161, 0.231] });
+        cy -= 13;
+      }
+      if (topRows.length && pairs.length) cy -= 4;
+      for (const [f1, f2] of pairs) {
+        if (f1) page.ops.push({ kind: "text", text: `${f1.label}: ${f1.value}`, font: "F1", size: 9, x: PAGE.margin + 10, y: cy, color: [0.118, 0.161, 0.231] });
+        if (f2) page.ops.push({ kind: "text", text: `${f2.label}: ${f2.value}`, font: "F1", size: 9, x: PAGE.margin + contentWidth / 2 + 4, y: cy, color: [0.118, 0.161, 0.231] });
+        cy -= 13;
+      }
+      y -= cardH + 14;
+    }
+  }
+
+  // Convert remaining blocks into positioned render items
+  const items = [];
+  let currentSection = "";
+  for (; idx < blocks.length; idx++) {
+    const b = blocks[idx];
+    if (b.type === "title") for (const t of wrapWidth(b.text, 60)) items.push({ kind: "text", text: t, font: "F2", size: 15, color: [0.035, 0.392, 0.663] });
+    else if (b.type === "heading") for (const t of wrapWidth(b.text, 82)) items.push({ kind: "text", text: t, font: "F2", size: 12, color: [0.035, 0.392, 0.663] });
+    else if (b.type === "section") {
+      currentSection = b.text;
+      if (b.text === "COMMENT") {
+        // Collect all consecutive comment lines to render inside one shaded callout box
+        const commentTextLines = [];
+        while (idx + 1 < blocks.length && blocks[idx + 1].type === "line") {
+          idx++;
+          for (const w of wrapWidth(blocks[idx].text, 86)) commentTextLines.push(w);
+        }
+        items.push({ kind: "callout", heading: "COMMENT", lines: commentTextLines });
+      } else {
+        items.push({ kind: "section", text: b.text });
+      }
+    } else if (b.type === "signature") {
+      items.push({ kind: "signoff", doctor: b.text, date: b.date || "", endorsed: Boolean(b.endorsed) });
+    } else if (b.type === "field") {
+      for (const t of wrapWidth(`${b.label}: ${b.value}`, 92)) items.push({ kind: "text", text: t, font: "F1", size: 10 });
+    } else if (b.type === "blank") {
+      items.push({ kind: "spacer", h: 6 });
+    } else if (b.type === "pagebreak") {
+      items.push({ kind: "break" });
+    } else if (b.type === "rasterlines") {
+      for (const line of b.lines) items.push({ kind: "image", film: line.film, w: line.w, h: line.h, gap: b.gap ?? 0 });
+    } else if (b.type === "film") {
+      const film = images[k++];
+      if (!usable(film, ["jpg"])) continue;
+      const box = fitImageBox(film.width, film.height, contentWidth, MAX_FILM_H);
+      for (const t of wrapWidth(b.heading, 82)) items.push({ kind: "text", text: t, font: "F2", size: 11, keep: true, color: [0.059, 0.090, 0.165] });
+      items.push({ kind: "image", film, w: box.width, h: box.height });
+    } else {
+      const isFinding = currentSection === "FINDINGS";
+      const wrapped = wrapWidth(b.text, isFinding ? 92 : 95);
+      wrapped.forEach((t, wi) => items.push({
+        kind: "text",
+        text: isFinding && wi === 0 && t ? `•  ${t}` : (isFinding ? `   ${t}` : t),
+        font: "F1",
+        size: 10,
+        color: [0.118, 0.161, 0.231],
+      }));
+    }
+  }
+
+  const heightOf = (it) => {
+    if (it.kind === "image") return it.h + (it.gap ?? 8);
+    if (it.kind === "spacer") return it.h;
+    if (it.kind === "section") return 18;
+    if (it.kind === "callout") return 26 + it.lines.length * 13;
+    if (it.kind === "signoff") return 42;
+    return leadingOf(it.size);
+  };
+
   items.forEach((it, i) => {
     if (it.kind === "break") {
-      if (page.ops.length) newPage();
+      if (page.ops.length) pushPage();
       return;
     }
     let need = heightOf(it);
@@ -759,17 +1013,69 @@ function layoutPdf(blocks, images) {
         if (items[j].kind === "image") break;
       }
     }
-    if (y - need < PAGE.margin && page.ops.length) newPage();
-    if (it.kind === "image") {
+    ensureSpace(need);
+    if (it.kind === "spacer") {
+      y -= it.h;
+    } else if (it.kind === "section") {
+      const isMainTitle = /^XRAY CHEST/i.test(it.text);
+      page.ops.push({
+        kind: "text", text: it.text, font: "F2",
+        size: isMainTitle ? 11.5 : 10,
+        x: PAGE.margin, y: y - 11,
+        color: isMainTitle ? [0.035, 0.392, 0.663] : [0.278, 0.333, 0.412],
+      });
+      if (isMainTitle) {
+        page.ops.push({ kind: "line", x1: PAGE.margin, y1: y - 15, x2: PAGE.width - PAGE.margin, y2: y - 15, color: [0.85, 0.88, 0.92], lw: 0.6 });
+        y -= 20;
+      } else {
+        y -= 15;
+      }
+    } else if (it.kind === "callout") {
+      const boxH = 22 + Math.max(1, it.lines.length) * 13.5;
+      page.ops.push({ kind: "rect", x: PAGE.margin, y: y - boxH, w: contentWidth, h: boxH, fill: [0.937, 0.965, 1.000] });
+      page.ops.push({ kind: "rect", x: PAGE.margin, y: y - boxH, w: 3, h: boxH, fill: [0.035, 0.392, 0.663] });
+      page.ops.push({ kind: "text", text: it.heading, font: "F2", size: 9.5, x: PAGE.margin + 10, y: y - 12, color: [0.035, 0.392, 0.663] });
+      let cy = y - 26;
+      for (const ln of it.lines) {
+        page.ops.push({ kind: "text", text: ln, font: "F2", size: 10, x: PAGE.margin + 10, y: cy, color: [0.059, 0.090, 0.165] });
+        cy -= 13.5;
+      }
+      y -= boxH + 8;
+    } else if (it.kind === "signoff") {
+      y -= 6;
+      page.ops.push({ kind: "line", x1: PAGE.margin, y1: y, x2: PAGE.width - PAGE.margin, y2: y, color: [0.80, 0.84, 0.88], lw: 0.75 });
+      y -= 14;
+      page.ops.push({ kind: "text", text: `Reported by: ${it.doctor}`, font: "F2", size: 10, x: PAGE.margin, y, color: [0.059, 0.090, 0.165] });
+      if (it.date) {
+        page.ops.push({ kind: "text", text: `Date: ${it.date}`, font: "F1", size: 9.5, x: PAGE.width - PAGE.margin - 115, y, color: [0.278, 0.333, 0.412] });
+      }
+      y -= 18;
+      page.ops.push({ kind: "line", x1: PAGE.margin, y1: y, x2: PAGE.margin + 180, y2: y, color: [0.58, 0.64, 0.72], lw: 0.6 });
+      page.ops.push({ kind: "text", text: "Signature", font: "F1", size: 8, x: PAGE.margin, y: y - 10, color: [0.45, 0.50, 0.58] });
+      y -= 16;
+    } else if (it.kind === "image") {
       y -= it.h;
       page.ops.push({ kind: "image", film: it.film, x: PAGE.margin, y, w: it.w, h: it.h });
       y -= it.gap ?? 8;
     } else {
-      page.ops.push({ kind: "text", text: it.text, font: it.font, size: it.size, x: PAGE.margin, y: y - it.size });
+      page.ops.push({ kind: "text", text: it.text, font: it.font, size: it.size, x: PAGE.margin, y: y - it.size, color: it.color });
       y -= leadingOf(it.size);
     }
   });
   pages.push(page);
+
+  // Add subtle page footer to every page
+  pages.forEach((p, pIdx) => {
+    p.ops.push({
+      kind: "text",
+      text: `RadAssist AI Radiology Report  ·  Page ${pIdx + 1} of ${pages.length}`,
+      font: "F1",
+      size: 8,
+      x: PAGE.margin,
+      y: 22,
+      color: [0.55, 0.60, 0.66],
+    });
+  });
   return pages;
 }
 
@@ -803,14 +1109,21 @@ export function buildReportPdfBytes(c, film = null, options = {}) {
     let stream = "";
     const used = new Map();
     for (const op of p.ops) {
-      if (op.kind !== "image") continue;
-      if (!used.has(op.film)) used.set(op.film, `Im${used.size + 1}`);
-      stream += `q ${op.w} 0 0 ${op.h} ${op.x} ${op.y} cm /${used.get(op.film)} Do Q\n`;
+      if (op.kind === "rect") {
+        if (op.fill) stream += `${op.fill.join(" ")} rg ${op.x.toFixed(2)} ${op.y.toFixed(2)} ${op.w.toFixed(2)} ${op.h.toFixed(2)} re f\n`;
+        if (op.stroke) stream += `${op.stroke.join(" ")} RG ${op.lw || 0.75} w ${op.x.toFixed(2)} ${op.y.toFixed(2)} ${op.w.toFixed(2)} ${op.h.toFixed(2)} re S\n`;
+      } else if (op.kind === "line") {
+        stream += `${(op.color || [0.8, 0.8, 0.8]).join(" ")} RG ${op.lw || 0.75} w ${op.x1.toFixed(2)} ${op.y1.toFixed(2)} m ${op.x2.toFixed(2)} ${op.y2.toFixed(2)} l S\n`;
+      } else if (op.kind === "image") {
+        if (!used.has(op.film)) used.set(op.film, `Im${used.size + 1}`);
+        stream += `q ${op.w.toFixed(2)} 0 0 ${op.h.toFixed(2)} ${op.x.toFixed(2)} ${op.y.toFixed(2)} cm /${used.get(op.film)} Do Q\n`;
+      }
     }
     stream += "BT\n";
     for (const op of p.ops) {
       if (op.kind !== "text" || !op.text) continue;
-      stream += `/${op.font} ${op.size} Tf 1 0 0 1 ${op.x} ${op.y} Tm (${escapePdf(op.text)}) Tj\n`;
+      const rgb = op.color ? `${op.color.join(" ")} rg ` : "0 0 0 rg ";
+      stream += `${rgb}/${op.font} ${op.size} Tf 1 0 0 1 ${op.x.toFixed(2)} ${op.y.toFixed(2)} Tm (${escapePdf(op.text)}) Tj\n`;
     }
     stream += "ET\n";
     objects.push(`<< /Length ${stream.length} >>\nstream\n${stream}endstream`);
@@ -832,7 +1145,7 @@ async function reportPdfBlob(c, variant) {
     const hasNonAnsi = blocks.some((b) => needsRaster(b.type === "field" ? `${b.label}: ${b.value}` : b.text));
     if (hasNonAnsi && typeof document !== "undefined" && document.createElement("canvas")?.getContext?.("2d")) {
       blocks = await rasterBlocks(blocks);
-      return new Blob([buildPdfFromBlocks(blocks, images)], { type: "application/pdf" });
+      return new Blob([buildReportPdfBytes(c, null, { variant, blocks, images })], { type: "application/pdf" });
     }
   } catch { /* headless test environment without canvas — fall back to WinAnsi */ }
   return new Blob([buildReportPdfBytes(c, null, { variant, images })], { type: "application/pdf" });

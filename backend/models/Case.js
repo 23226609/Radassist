@@ -171,6 +171,20 @@ const caseSchema = new mongoose.Schema(
     laySummaryAt: { type: Date, default: null },
     // Hash of the report text the summary was written from; a summary is not rewritten for the same report.
     laySummaryFor: { type: String, default: '' },
+    // Extracted follow-up / repeat-imaging recommendation from endorsed report.
+    followUp: {
+      type: {
+        recommended: { type: Boolean, default: false },
+        summary: { type: String, default: '' },
+        timeframe: { type: String, default: '' },
+        modality: { type: String, default: '' },
+        status: { type: String, enum: ['', 'pending', 'scheduled', 'dismissed'], default: '' },
+        extractedAt: { type: Date, default: null },
+        updatedBy: { type: String, default: '' },
+        updatedAt: { type: Date, default: null },
+      },
+      default: undefined,
+    },
     editLog: {
       type: [{
         at: { type: Date, default: Date.now },

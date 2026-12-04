@@ -182,7 +182,7 @@ await test("English shows by default with the four parts, and the disclaimer und
 
 await test("the header 切換繁體中文 toggle switches to the Chinese version, with its own disclaimer, and back", async () => {
   await switchPatientLang("traditionalChinese");
-  assert.equal(text(root.querySelector("#lay-summary h2")), "白話報告摘要");
+  assert.equal(text(root.querySelector("#lay-summary h2")), "報告重點摘要");
   assert.match(text(root.querySelector("#lay-summary-body")), /胸部X光顯示右肺下部有一片模糊的陰影/);
   assert.equal(root.querySelector("#lay-summary-body").getAttribute("lang"), "zh-Hant");
   assert.equal(text(root.querySelector("#lay-summary-disclaimer")), LAY.traditionalChinese.disclaimer);
@@ -199,7 +199,7 @@ await test("the header 切換繁體中文 toggle switches to the Chinese version
   assert.match(mandarin.text, /陰影。$/);
   assert.match(mandarin.text, /胸部X光顯示右肺下部有一片模糊的陰影/);
   await switchPatientLang("english");
-  assert.equal(text(root.querySelector("#lay-summary h2")), "In plain language");
+  assert.equal(text(root.querySelector("#lay-summary h2")), "Patient Summary");
   assert.match(text(root.querySelector("#lay-summary-body")), /cloudy area/);
   assert.equal(root.querySelector("#lay-speak-putonghua"), null);
 });
@@ -285,7 +285,7 @@ await test("a modern lay summary shows findings badges, questions and glossary; 
   assert.match(text(root.querySelector("#xray-modal-note")), /reference only/);
   await switchPatientLang("traditionalChinese");
   assert.equal(text(root.querySelector("#view-xray")), "查看X光片");
-  assert.equal(text(root.querySelector("#lay-summary h2")), "白話報告摘要");
+  assert.equal(text(root.querySelector("#lay-summary h2")), "報告重點摘要");
   assert.match(text(root.querySelector('[data-lay-part="findings"]')), /需跟進/);
   await switchPatientLang("english");
 });

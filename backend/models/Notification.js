@@ -2,7 +2,7 @@
 
 const mongoose = require('mongoose');
 
-const EVENT_TYPES = ['case_registered', 'draft_ready', 'endorsed', 'urgent', 'lay_summary'];
+const EVENT_TYPES = ['case_registered', 'draft_ready', 'endorsed', 'urgent', 'lay_summary', 'sla_reminder'];
 
 const notificationSchema = new mongoose.Schema(
   {

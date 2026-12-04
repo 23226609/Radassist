@@ -242,11 +242,11 @@ await test("the button saves a real PDF file named by the date, laid out as the 
   }
 });
 
-await test("the PDF has no In plain language part, no lay summary text and no Thank you for your referral", async () => {
+await test("the PDF has no Patient Summary part, no lay summary text and no Thank you for your referral", async () => {
   let saved;
   await pdf.downloadPatientReportPdf(NEW(), { save: (blob) => { saved = blob; } });
   const body = unescapePdf(await pdfText(saved));
-  for (const gone of ["In plain language", "plain language", "What we found", "Your chest X-ray looks normal", "not a diagnosis", "Thank you for your referral", "Referring doctor"]) {
+  for (const gone of ["Patient Summary", "plain language", "What we found", "Your chest X-ray looks normal", "not a diagnosis", "Thank you for your referral", "Referring doctor"]) {
     assert.ok(!body.includes(gone), `"${gone}" must not be in the PDF`);
   }
 });

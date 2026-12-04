@@ -19,7 +19,7 @@ function canUpload(user) {
 
 function canEditPatient(user) {
   const r = normalizeRole(user?.role);
-  return r === 'technician' || r === 'radiologist' || r === 'admin';
+  return r === 'doctor' || r === 'radiologist' || r === 'admin';
 }
 
 function canEditReport(user) {

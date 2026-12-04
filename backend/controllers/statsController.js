@@ -31,6 +31,7 @@ exports.getStats = catchAsync(async (req, res) => {
   const scope = { ...OWNED };
   if (role === 'doctor') scope.status = { $in: ['finalized', 'requested'] };
   else if (role === 'technician') scope.status = 'requested';
+  else if (role === 'radiologist') scope.status = { $ne: 'requested' };
 
   const isAdmin = role === 'admin';
   const canSeePending = role === 'admin' || role === 'radiologist';

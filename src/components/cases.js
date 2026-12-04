@@ -12,7 +12,7 @@ import { toggleSelected, togglePage, rowCheckbox, headerCheckbox, bulkDeleteButt
 import { urgentBadge, patientDisplayName, doctorInCharge, isDoctorInCharge, doctorFilterKey, doctorsInChargeOptions } from "../lib/tags.js";
 import { searchField, emptyState, sortByRegistered, dateSortHeader, registeredDate, bookingWhen, debounce } from "../lib/ui.js";
 import { statusLabel, statusBadgeClass, isGenerating, caseStatus } from "../lib/caseStatus.js";
-import { canUpload, canEditReport, isAdmin as roleIsAdmin } from "../lib/roles.js";
+import { canUpload, canEditReport, isReferringDoctor, isAdmin as roleIsAdmin } from "../lib/roles.js";
 import { CASES_CHANGED } from "../lib/analysisJob.js";
 import { forgetCases } from "../lib/records.js";
 import { ARRIVAL_CHECKS, arrivalComplete, identityNumberFor } from "../../shared/radiologyRequest.js";
@@ -363,6 +363,23 @@ export async function renderCasesPage({ target, signal } = {}) {
     render();
   }
 
+  let handoverData = null;
+  let handoverLoading = false;
+
+  async function openHandover() {
+    if (handoverLoading) return;
+    handoverLoading = true;
+    render();
+    try {
+      handoverData = await api.handoverSummary();
+    } catch (err) {
+      toast(err.message || "Could not load shift handover summary.", "error");
+    } finally {
+      handoverLoading = false;
+      render();
+    }
+  }
+
   function inQueue(c, id) {
     const s = caseStatus(c.status);
     if (id === "pending_approve") return s === "pending_approve" && !isGenerating(c);
@@ -374,9 +391,10 @@ export async function renderCasesPage({ target, signal } = {}) {
   function render(refit = true) {
     const queueId = mineOnly ? "mine" : urgentOnly ? "urgent" : status;
     const base = doctorFilter ? allCases.filter((c) => doctorFilterKey(c) === doctorFilter) : allCases;
+    const showRequestedTab = isReferringDoctor(state.user) || roleIsAdmin(state.user);
     const queues = [
       ["all", "All", base.length],
-      ["requested", "Requested", base.filter((c) => inQueue(c, "requested")).length],
+      ...(showRequestedTab ? [["requested", "Requested", base.filter((c) => inQueue(c, "requested")).length]] : []),
       ["pending_approve", "Partially endorsed", base.filter((c) => inQueue(c, "pending_approve")).length],
       ["finalized", "Fully endorsed", base.filter((c) => inQueue(c, "finalized")).length],
       ["urgent", "Urgent", base.filter((c) => c.urgent).length],
@@ -498,6 +516,64 @@ export async function renderCasesPage({ target, signal } = {}) {
         el("div", { class: "mt-auto border-t border-gray-300 bg-[#f7f7f7] px-2 py-1 text-xs" },
           paginationBar({ ...paged, onPage: (n) => { page = n; render(); } })
         )
+      ),
+      handoverData && el("div", {
+        id: "handover-modal",
+        class: "fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4",
+        onClick: (e) => { if (e.target === e.currentTarget) { handoverData = null; render(); } },
+      },
+        el("div", { class: "max-h-[85vh] w-full max-w-2xl overflow-y-auto rounded-lg border border-slate-300 bg-white p-4 shadow-xl text-xs" },
+          el("div", { class: "flex items-center justify-between border-b border-slate-200 pb-2" },
+            el("h2", { class: "text-sm font-bold text-slate-900" }, "Daily Shift Handover Summary"),
+            el("div", { class: "flex gap-2" },
+              el("button", {
+                type: "button",
+                class: "rounded border border-slate-300 px-2 py-1 font-semibold text-slate-700 hover:bg-slate-50",
+                onClick: () => {
+                  const c = handoverData.counts || {};
+                  const lines = [
+                    `Shift Handover (${new Date(handoverData.generatedAt).toLocaleString()})`,
+                    `- Pending endorsement: ${c.pendingEndorsement || 0}`,
+                    `- Urgent open: ${c.urgentOpen || 0}`,
+                    `- Pending follow-up tasks: ${c.pendingFollowUp || 0}`,
+                    `- Open imaging requests: ${c.requestedOpen || 0}`,
+                  ];
+                  navigator.clipboard?.writeText(lines.join("\n"));
+                  toast("Copied handover summary.");
+                },
+              }, "Copy summary"),
+              el("button", {
+                type: "button",
+                class: "rounded border border-slate-300 px-2 py-1 font-semibold text-slate-700 hover:bg-slate-50",
+                onClick: () => { handoverData = null; render(); },
+              }, "Close")
+            )
+          ),
+          el("div", { class: "mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4" },
+            el("div", { class: "rounded border border-amber-200 bg-amber-50 p-2" },
+              el("div", { class: "text-[11px] text-amber-800" }, "Pending endorsement"),
+              el("div", { class: "text-lg font-bold text-amber-950" }, String(handoverData.counts?.pendingEndorsement || 0))),
+            el("div", { class: "rounded border border-rose-200 bg-rose-50 p-2" },
+              el("div", { class: "text-[11px] text-rose-800" }, "Urgent open"),
+              el("div", { class: "text-lg font-bold text-rose-950" }, String(handoverData.counts?.urgentOpen || 0))),
+            el("div", { class: "rounded border border-sky-200 bg-sky-50 p-2" },
+              el("div", { class: "text-[11px] text-sky-800" }, "Follow-ups"),
+              el("div", { class: "text-lg font-bold text-sky-950" }, String(handoverData.counts?.pendingFollowUp || 0))),
+            el("div", { class: "rounded border border-slate-200 bg-slate-50 p-2" },
+              el("div", { class: "text-[11px] text-slate-600" }, "Open requests"),
+              el("div", { class: "text-lg font-bold text-slate-900" }, String(handoverData.counts?.requestedOpen || 0)))
+          ),
+          (handoverData.urgentCases || []).length > 0 && el("div", { class: "mt-3" },
+            el("h3", { class: "font-bold text-rose-800" }, "Urgent Cases"),
+            el("ul", { class: "mt-1 list-disc space-y-0.5 pl-4 text-slate-700" },
+              ...(handoverData.urgentCases || []).map((x) => el("li", {}, `${x.caseId} (${x.patientName || x.patientId}) — ${x.diagnosis || x.status}`)))
+          ),
+          (handoverData.followUpCases || []).length > 0 && el("div", { class: "mt-3" },
+            el("h3", { class: "font-bold text-sky-800" }, "Recommended Follow-ups"),
+            el("ul", { class: "mt-1 list-disc space-y-0.5 pl-4 text-slate-700" },
+              ...(handoverData.followUpCases || []).map((x) => el("li", {}, `${x.caseId} (${x.patientName || x.patientId}) — ${x.followUp?.summary || x.followUp?.modality}`)))
+          )
+        )
       );
     }
 
@@ -507,11 +583,20 @@ export async function renderCasesPage({ target, signal } = {}) {
       el("div", { class: "flex h-full min-h-0 flex-col border border-gray-500 bg-[#ece9d8] shadow-sm" },
         el("div", { class: "flex items-center justify-between gap-2 border-b border-gray-400 bg-[#d4d0c8] px-2 py-1 text-xs font-bold text-slate-900" },
           el("span", {}, "Case archive"),
-          canUpload(state.user) && el("button", {
-            type: "button",
-            class: smallBtn,
-            onClick: () => setPage("new"),
-          }, "New case")
+          el("div", { class: "flex items-center gap-1.5" },
+            !isReferringDoctor(state.user) && el("button", {
+              id: "shift-handover-btn",
+              type: "button",
+              disabled: handoverLoading,
+              class: smallBtn,
+              onClick: openHandover,
+            }, handoverLoading ? "Loading…" : "Shift handover"),
+            canUpload(state.user) && el("button", {
+              type: "button",
+              class: smallBtn,
+              onClick: () => setPage("new"),
+            }, "New case")
+          )
         ),
         el("div", { class: "flex min-h-0 flex-1" },
           el("aside", { class: "w-36 shrink-0 border-r border-gray-400 bg-[#ece9d8] p-2 text-xs", role: "tablist", "aria-label": "Case queues" },

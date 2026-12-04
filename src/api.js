@@ -157,6 +157,10 @@ export const api = {
   confirmArrival: (id, payload) => request("POST", `/cases/${encodeURIComponent(id)}/arrive`, payload),
   xrayAvailability: (from, to) =>
     request("GET", `/cases/availability?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`),
+  handoverSummary: () => request("GET", "/cases/handover-summary"),
+  runSlaCheck: (thresholdMinutes) => request("POST", "/cases/sla-check", { thresholdMinutes }),
+  updateFollowUp: (id, status) =>
+    request("POST", `/cases/${encodeURIComponent(id)}/follow-up`, { status }),
   updateCase: (id, payload) => request("PUT", `/cases/${encodeURIComponent(id)}`, payload),
   analyzeCase: (id) => request("POST", `/cases/${encodeURIComponent(id)}/analyze`),
   finalizeCase: (id) => request("POST", `/cases/${encodeURIComponent(id)}/finalize`),

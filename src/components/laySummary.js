@@ -9,7 +9,7 @@ import { svgIcon } from "./icons.js";
 
 const UI = {
   english: {
-    cardTitle: "In plain language",
+    cardTitle: "Patient Summary",
     reportTitle: "Your report",
     found: "What we found",
     meaning: "What it means in plain words",
@@ -31,7 +31,7 @@ const UI = {
     writing: "Writing…",
   },
   traditionalChinese: {
-    cardTitle: "白話報告摘要",
+    cardTitle: "報告重點摘要",
     reportTitle: "您的報告",
     found: "檢查發現",
     meaning: "這代表甚麼",

@@ -528,6 +528,7 @@ export async function renderReviewPage({ target }) {
   let dragKey = "";
   let dropMark = null; // { key, after } while a tag is dragged over another
   let newFinding = "";
+  let classifyingTags = false;
   let openLogKey = "";
   let genPoll = null;
   // Second Reader panel (the second-opinion AI): reference text only, nothing in it is edited or saved.
@@ -1220,6 +1221,64 @@ export async function renderReviewPage({ target }) {
     render();
   }
 
+  async function classifyTagWithAi(key, text) {
+    const id = getEffectiveCaseId();
+    if (!id || !text) return;
+    try {
+      const res = await api(`/cases/${encodeURIComponent(id)}/classify-tags`, {
+        method: "POST",
+        body: { sentences: [text] },
+      });
+      const label = res?.labels?.[0];
+      if (!label) return;
+      const cur = (localCase?.findingTags || []).find((t) => t.key === key);
+      if (!cur || cur.text !== text) return;
+      if (Boolean(cur.abnormal) !== Boolean(label.abnormal)) {
+        setCase(flipTag(localCase, key), { tags: true, boxes: true });
+        render();
+      }
+    } catch {
+      /* keep local classification on error */
+    }
+  }
+
+  async function reclassifyAllTagsWithAi() {
+    const id = getEffectiveCaseId();
+    const list = Array.isArray(localCase?.findingTags) ? localCase.findingTags : [];
+    if (!id || !list.length || classifyingTags) return;
+    classifyingTags = true;
+    render();
+    try {
+      const sentences = list.map((t) => t.text);
+      const res = await api(`/cases/${encodeURIComponent(id)}/classify-tags`, {
+        method: "POST",
+        body: { sentences },
+      });
+      const labels = Array.isArray(res?.labels) ? res.labels : [];
+      let next = localCase;
+      let changed = 0;
+      list.forEach((t, i) => {
+        const cur = (next?.findingTags || []).find((x) => x.key === t.key);
+        const want = labels[i]?.abnormal;
+        if (cur && cur.text === t.text && typeof want === "boolean" && Boolean(cur.abnormal) !== want) {
+          next = flipTag(next, t.key);
+          changed += 1;
+        }
+      });
+      if (changed > 0) {
+        setCase(next, { tags: true, boxes: true });
+        toast(`AI updated ${changed} finding tag${changed === 1 ? "" : "s"}.`);
+      } else {
+        toast("AI confirmed all finding tags.");
+      }
+    } catch (err) {
+      toast(err.message || "AI check failed.", "error");
+    } finally {
+      classifyingTags = false;
+      render();
+    }
+  }
+
   function addFinding() {
     const out = addTag(localCase, newFinding);
     if (!out.tag) return;
@@ -1227,6 +1286,7 @@ export async function renderReviewPage({ target }) {
     selectedTagKey = out.tag.key;
     setCase(out.c, { tags: true });
     render();
+    classifyTagWithAi(out.tag.key, out.tag.text);
   }
 
   function editTagText(key, value) {
@@ -2254,6 +2314,41 @@ export async function renderReviewPage({ target }) {
                     el("dd", { class: "inline text-slate-800" }, f.value))
                 )
               ),
+              localCase.clinicalContext && el("div", {
+                id: "ehr-clinical-context",
+                class: "mt-1.5 shrink-0 rounded border border-sky-200 bg-sky-50/70 px-2.5 py-1.5 text-[11px] leading-4 text-sky-950",
+              },
+                el("span", { class: "font-bold text-sky-800" }, "Auto-filled EHR Context: "),
+                el("span", {}, localCase.clinicalContext)
+              ),
+              localCase.followUp?.recommended && el("div", {
+                id: "followup-banner",
+                class: "mt-1.5 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded border border-amber-200 bg-amber-50/80 px-2.5 py-1.5 text-[11px] text-amber-950",
+              },
+                el("div", { class: "min-w-0 flex-1" },
+                  el("span", { class: "font-bold text-amber-900" }, `Follow-up (${localCase.followUp.modality || "Recommended"}${localCase.followUp.timeframe ? ` · ${localCase.followUp.timeframe}` : ""}): `),
+                  el("span", {}, localCase.followUp.summary || "")
+                ),
+                el("div", { class: "flex shrink-0 items-center gap-1.5" },
+                  el("span", { class: "rounded bg-white px-1.5 py-0.5 text-[10px] font-bold uppercase text-amber-800 ring-1 ring-amber-200" }, localCase.followUp.status || "pending"),
+                  localCase.followUp.status === "pending" && el("button", {
+                    type: "button",
+                    class: "rounded border border-emerald-300 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800 hover:bg-emerald-100",
+                    onClick: async () => {
+                      const res = await api.updateFollowUp(getEffectiveCaseId(), "scheduled");
+                      if (res?.case) { localCase = res.case; render(); toast("Follow-up marked scheduled."); }
+                    },
+                  }, "Mark scheduled"),
+                  localCase.followUp.status === "pending" && el("button", {
+                    type: "button",
+                    class: "rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 hover:bg-slate-50",
+                    onClick: async () => {
+                      const res = await api.updateFollowUp(getEffectiveCaseId(), "dismissed");
+                      if (res?.case) { localCase = res.case; render(); toast("Follow-up dismissed."); }
+                    },
+                  }, "Dismiss")
+                )
+              ),
               el("div", { id: "report-text", class: "mt-2 min-h-0 flex-1 overflow-y-auto text-sm leading-6 text-slate-800" },
                 generating
                   ? el("p", {}, "The report is still generating.")
@@ -2261,7 +2356,17 @@ export async function renderReviewPage({ target }) {
                   ? el("p", {}, "No report has been saved for this case yet.")
                   : [
                       el("p", { id: "report-title", class: "text-sm font-bold tracking-wide text-slate-900" }, reportTitle(view)),
-                      el("h3", { class: "mt-2 text-xs font-bold uppercase tracking-wide text-slate-500" }, "FINDINGS"),
+                      el("div", { class: "mt-2 flex items-center justify-between gap-2" },
+                        el("h3", { class: "text-xs font-bold uppercase tracking-wide text-slate-500" }, "FINDINGS"),
+                        edit && tags.length > 0 && el("button", {
+                          id: "ai-classify-tags",
+                          type: "button",
+                          disabled: classifyingTags,
+                          class: "rounded border border-slate-300 px-2 py-0.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50",
+                          title: "Use AI to re-check Normal vs Abnormal for each finding sentence",
+                          onClick: reclassifyAllTagsWithAi,
+                        }, classifyingTags ? "Checking…" : "AI check")
+                      ),
                       el("ul", { id: "tag-list", class: "mt-1 space-y-0.5" }, ...tags.map(tagRow)),
                       edit && el("div", { class: "mt-1.5 flex gap-1.5" },
                         el("input", {

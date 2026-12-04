@@ -199,9 +199,9 @@ function namesUndeniedAbnormality(sentence) {
       continue;
     }
     if (!ABNORMAL_RE.test(own || text)) continue;
-    // "No effusion or pneumothorax is present" is one denial. "is present"
-    // does not start a new claim after "or".
-    const presenceTail = /^(?:[a-z0-9'-]+\s+){0,6}(?:is|are|was|were)\s+present\b/i.test(text);
+    // "No effusion or pneumothorax is present" (or "is seen", "is noted", etc.)
+    // is one denial; the trailing verb does not start a new claim after "or".
+    const presenceTail = /^(?:[a-z0-9'-]+\s+){0,6}(?:is|are|was|were)\s+(?:present|seen|noted|identified|detected|demonstrated|visuali[sz]ed|evident|visible|appreciated)\b/i.test(text);
     const continues = inherited && ((!VERB_RE.test(text) && !POSITIVE_MODIFIER_RE.test(text)) || presenceTail);
     if (continues) continue;
     inherited = false;

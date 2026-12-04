@@ -23,6 +23,7 @@ const TITLES = {
   endorsed: 'Report endorsed',
   urgent: 'Urgent case',
   lay_summary: 'Summary ready',
+  sla_reminder: 'Urgent SLA reminder',
 };
 
 function lineFor(eventType, caseId) {
@@ -32,6 +33,7 @@ function lineFor(eventType, caseId) {
   if (eventType === 'endorsed') return `The report for case ${id} was endorsed.`;
   if (eventType === 'urgent') return `Case ${id} was marked urgent.`;
   if (eventType === 'lay_summary') return `A plain-language summary is ready for case ${id}.`;
+  if (eventType === 'sla_reminder') return `Urgent case ${id} is still awaiting radiologist endorsement.`;
   return `There is an update for case ${id}.`;
 }
 
@@ -51,6 +53,7 @@ function subjectFor(eventType, caseId) {
   if (eventType === 'urgent') return `RadAssist: urgent case ${id}`;
   if (eventType === 'endorsed') return `RadAssist: report ready for case ${id}`;
   if (eventType === 'lay_summary') return `RadAssist: summary ready for case ${id}`;
+  if (eventType === 'sla_reminder') return `RadAssist: [URGENT SLA] case ${id} awaiting endorsement`;
   return 'RadAssist: daily digest';
 }
 
@@ -368,13 +371,48 @@ async function runDueDigests(now = new Date()) {
 
 let timer = null;
 let digestRunning = false;
+async function checkUrgentSlaReminders(thresholdMinutes = Number(process.env.URGENT_SLA_MINUTES) || 15) {
+  const mins = Math.max(1, Number(thresholdMinutes) || 15);
+  const cutoff = new Date(Date.now() - mins * 60 * 1000);
+  const overdue = await Case.find({
+    status: 'pending_approve',
+    urgent: true,
+    updatedAt: { $lte: cutoff },
+  })
+    .select('caseId')
+    .limit(50)
+    .lean();
+  if (!overdue.length) return [];
+
+  const radiologists = await activeUsers({ role: 'radiologist' });
+  const sent = [];
+  for (const c of overdue) {
+    const caseId = String(c.caseId || '').trim();
+    if (!caseId) continue;
+    for (const u of radiologists) {
+      const existing = await Notification.findOne({ userId: u.userId, eventType: 'sla_reminder', caseId });
+      if (existing) continue;
+      const doc = await addNote({
+        userId: u.userId,
+        role: u.role,
+        eventType: 'sla_reminder',
+        caseId,
+        urgent: true,
+        emailNow: true,
+      });
+      sent.push(doc);
+    }
+  }
+  return sent;
+}
+
 function startDigestScheduler() {
   if (timer || process.env.NODE_ENV === 'test') return timer;
   const tick = () => {
     if (digestRunning) return;
     digestRunning = true;
-    runDueDigests()
-      .catch((err) => console.error('[notifications] digest check failed:', err.message))
+    Promise.allSettled([runDueDigests(), checkUrgentSlaReminders()])
+      .catch((err) => console.error('[notifications] scheduler check failed:', err.message))
       .finally(() => { digestRunning = false; });
   };
   timer = setInterval(tick, 60 * 1000);
@@ -393,6 +431,7 @@ module.exports = {
   onEndorsed,
   onUrgent,
   onLaySummary,
+  checkUrgentSlaReminders,
   listFor,
   markRead,
   markAllRead,
