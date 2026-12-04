@@ -67,11 +67,11 @@ The UI is **not React**. Pages are plain modules that build DOM with `src/dom.js
 | --- | --- | --- | --- | --- |
 | Sign in, browse Patient Master | yes | yes | yes | yes |
 | Request a chest X-ray | no | no | yes | yes |
-| See requested cases (no film, no report) | yes | on the work list | yes | yes |
+| See requested cases (no film, no report) | yes | no (imaged cases only) | yes | yes |
 | Save the film on a request | yes | no | no | yes |
 | See draft / pending-approve cases and films | no | yes | no | yes |
 | Order labs on the chart | no | no | yes | yes |
-| Edit the rest of the patient chart | yes | yes | no | yes |
+| Edit the rest of the patient chart | no (read-only) | yes | yes | yes |
 | Edit report, boxes, measurements; re-run AI; endorse | no | yes | no | yes |
 | Mark or remove **Urgent** | no | yes | no | yes |
 | Share an endorsed report (public link) | no | yes | no | yes |
@@ -82,7 +82,7 @@ The UI is **not React**. Pages are plain modules that build DOM with `src/dom.js
 
 Lab Orders are hidden from technicians and radiologists. The medication chart is not part of this system. The audit log is admin-only. Legacy `nurse` accounts are treated as **technician**.
 
-A **patient** account is read-only. It can open **My appointments**, **My reports**, and its own **Notifications**. It cannot book, upload, edit, endorse, or see another person’s film. `POST /api/auth/register` is admin-only; self-signup is closed. The **Users** page is how an administrator adds an account, including a patient account tied to a patient ID.
+A **patient** account is read-only. It can open **My appointments** (clicking any booking opens a bilingual **Pre-X-ray Preparation & Checklist** showing precautions and what to bring), **My reports** (**Patient Summary** / **報告重點摘要** alongside the endorsed report and single-page PDF export), and its own **Notifications**. It cannot book, upload, edit, endorse, or see another person’s film. `POST /api/auth/register` is admin-only; self-signup is closed. The **Users** page is how an administrator adds an account, including a patient account tied to a patient ID.
 
 ---
 
@@ -197,6 +197,7 @@ On the patient chart, **Book chest X-ray** opens a month calendar that loads ava
 
 - **Quota.** Each 30-minute slot takes `XRAY_SLOT_CAPACITY` X-rays (default 2), and each day takes `XRAY_DAILY_QUOTA` (default 20). The server checks both when a booking is made. If two doctors take the last place at the same moment, the later booking is removed and the doctor is asked to choose another time.
 - **Time zone.** Days and times are hospital local time (`BOOKING_UTC_OFFSET`, default `+08:00`), whatever the server's own time zone is.
+- **7-Day Duplicate X-ray Screening.** On `POST /api/cases/request`, the backend checks whether the patient already had a chest X-ray within the past 7 days and returns `recentExamWarning` so the UI alerts the booking doctor.
 - **Status.** The case is `status: requested`, diagnosis “Chest X-ray requested”, with no image. A second open request for the same patient is refused. The header button reads **X-ray booked <day · time>** until the technician saves the film. **X-ray requests** shows **Booked for <day · time>** with **Booked · waiting for film**, which changes to **Due · waiting for film** once the time has passed. The technician's **Requested case** queue shows a **Booked for** column, with the soonest booking first.
 
 ### 4. Technician: receive the request and save the film
@@ -217,7 +218,9 @@ Backend:
 
 ### 5. Radiologist: work list and endorse
 
-Open **X-ray Worklist**. **Reg. Date** is the day the technician saved the film. A request with no film yet shows **—**. Films that are still running show **Generating**, and the list updates on its own when the draft is ready. When CURV finishes they show **Pending approve**. Click **Reg. Date** to sort newest or oldest first. The left queue filters All work, Partially endorsed, Fully endorsed, Requested, and Urgent attention.
+Open **X-ray Worklist**. Radiologists only see imaged cases (`Generating`, `Pending approve`, `Fully endorsed`) — un-imaged `Requested` bookings stay on the technician and referring-doctor queues. **Reg. Date** is the day the technician saved the film. Films that are still running show **Generating**, and the list updates on its own when the draft is ready. When CURV finishes they show **Pending approve**. Click **Reg. Date** to sort newest or oldest first. The left queue filters All work, Partially endorsed, Fully endorsed, and Urgent attention, and **Shift handover** opens a one-click daily handover summary modal.
+
+When Azure OpenAI is configured, `placeFilmBoxes` also runs AI sentence classification (`classifySentences`), auto-escalates critical findings (`Pneumothorax`, `Large pleural effusion`, `Free air`, `Sepsis`) to `urgent: true`, and a 60-second background scheduler checks `URGENT_SLA_MINUTES` to send overdue endorsement reminders. When a radiologist opens a case with no referring history, `GET /api/cases/:id` auto-fills `clinicalContext` from the patient's EHR; on endorsement, `extractFollowUp` extracts repeat-imaging recommendations into `Case.followUp`.
 
 `POST /api/cases/:id/analyze` is the re-run path after a draft exists. It is not required to produce the first draft.
 
@@ -370,12 +373,16 @@ Shared pieces:
 | `POST` | `/api/auth/register` | admin | Admin-only account creation (clinical roles) |
 | `GET` | `/api/auth/me` | any | Session user |
 | `POST` | `/api/auth/logout` | any | Audit only |
-| `GET` | `/api/cases` | any | Doctors: `finalized` and `requested`. Technicians: `requested` only, film and report stripped |
+| `GET` | `/api/cases` | any | Radiologists: imaged cases only (`pending`, `pending_approve`, `finalized`). Doctors: `finalized` and `requested`. Technicians: `requested` only, film and report stripped |
 | `GET` | `/api/cases/availability?from=&to=` | any signed-in user | per-day and per-slot booking status, quota and places left (up to 62 days) |
-| `POST` | `/api/cases/request` | doctor, admin | book a chest X-ray for `{ patientId, day, time }` within the slot and daily quota; no film |
+| `GET` | `/api/cases/handover-summary` | radiologist, technician, admin | daily shift handover counts and open case lists |
+| `POST` | `/api/cases/sla-check` | radiologist, admin | check overdue urgent drafts and emit `sla_reminder` notifications |
+| `POST` | `/api/cases/request` | doctor, admin | book a chest X-ray for `{ patientId, day, time }` within quota; includes 7-day duplicate `recentExamWarning` |
 | `POST` | `/api/cases` | technician, admin | multipart PNG, JPG, WebP, or uncompressed DICOM; **starts CURV** |
-| `GET` | `/api/cases/:id` | any | Doctors: requested or endorsed. Technicians: requested only |
+| `GET` | `/api/cases/:id` | any | Doctors: requested or endorsed. Technicians: requested only. Auto-fills `clinicalContext` from EHR when history is blank |
 | `PUT` | `/api/cases/:id` | radiologist, admin | `findingTags`, `comment`, `view` (the server re-assembles `reportText` from them) / remarks / urgent; `findings` (boxes) and `measurements` only when sent |
+| `POST` | `/api/cases/:id/classify-tags` | radiologist, admin | AI Normal vs Abnormal classification for finding sentences (with local denial-rule fallback) |
+| `POST` | `/api/cases/:id/follow-up` | doctor, radiologist, admin | mark extracted follow-up recommendation as `scheduled`, `dismissed`, or `pending` |
 | `POST` | `/api/cases/:id/analyze` | radiologist, admin | re-run AI after a draft exists |
 | `POST` | `/api/cases/:id/finalize` | radiologist, admin | endorse; stores `status: finalized` |
 | `POST` | `/api/cases/:id/share` | radiologist, admin | public token for an endorsed report |
