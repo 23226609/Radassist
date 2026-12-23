@@ -136,15 +136,18 @@ export function bindListHotkeys() {
       box.select?.();
     }
     if (e.key === "Escape") {
+      // Only close #app-modules when it is a collapsible drawer (menu button exists, e.g. review page).
+      // On list pages #app-modules is the permanent sidebar with no toggle button to reopen it.
+      const menuBtn = document.getElementById("app-menu-button");
       const modules = document.getElementById("app-modules");
-      if (modules && !modules.classList.contains("hidden")) {
+      if (menuBtn && modules && !modules.classList.contains("hidden")) {
         modules.classList.add("hidden");
         modules.classList.remove("flex");
       }
       document.getElementById("app-modules-backdrop")?.classList.add("hidden");
       document.getElementById("app-drawer")?.classList.add("hidden");
       document.getElementById("app-scrim")?.classList.add("hidden");
-      document.getElementById("app-menu-button")?.setAttribute("aria-expanded", "false");
+      menuBtn?.setAttribute("aria-expanded", "false");
     }
   });
 }

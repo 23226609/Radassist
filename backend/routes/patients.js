@@ -6,7 +6,7 @@ router.use(authenticate);
 router.use(denyPatient);
 
 router.get('/', c.listPatients);
-router.post('/', authorize('technician', 'radiologist', 'admin'), c.createPatient);
+router.post('/', authorize('doctor', 'radiologist', 'admin'), c.createPatient);
 router.post('/bulk-delete', authorize('admin'), c.deletePatients);
 router.get('/:id', c.getPatient);
 router.put('/:id', authorize('doctor', 'radiologist', 'admin'), c.updatePatient);

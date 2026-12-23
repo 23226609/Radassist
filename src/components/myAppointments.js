@@ -2,7 +2,7 @@
 // returns only this patient's own appointments, so nothing here can show anyone else's.
 
 import { el, mount } from "../dom.js";
-import { state } from "../state.js";
+import { state, toast } from "../state.js";
 import { api } from "../api.js";
 import { svgIcon } from "./icons.js";
 import { reportTitle } from "../../shared/reportTags.js";
@@ -97,9 +97,6 @@ export function renderMyAppointmentsPage({ target }) {
             svgIcon("calendar", { size: 20 })),
           el("p", { id: "my-appointments-empty", class: "text-sm font-medium text-slate-600" }, zh ? "尚未有預約。" : "No appointments yet."))
         : null,
-      !loading && !error && rows.length
-        ? el("p", { class: "text-xs font-medium text-ha-blue" }, zh ? "點擊下方任何預約項目，即可查看照 X 光前注意事項及當日需帶備物品。" : "Click any appointment below to view Pre-X-ray precautions and what to bring.")
-        : null,
       rows.length
         ? el("div", { id: "my-appointments-list", class: "overflow-hidden rounded-xl border border-slate-200/90 bg-white shadow-sm" },
           el("div", { class: "overflow-x-auto" },
@@ -169,11 +166,38 @@ export function renderMyAppointmentsPage({ target }) {
                   el("p", { class: "mt-0.5 text-xs text-slate-500" },
                     zh ? `預約時間：${sel.date} ${sel.time} · 請於預約時間前 15 分鐘到達放射科登記處報到` : `Scheduled: ${sel.date} at ${sel.time} · Please arrive 15 minutes early at Radiology Reception`)
                 ),
-                el("button", {
-                  type: "button",
-                  class: "rounded border border-slate-300 px-2.5 py-1 text-xs font-semibold text-slate-600 hover:bg-slate-50",
-                  onClick: () => { selectedIdx = null; paint(); },
-                }, zh ? "關閉" : "Close")
+                el("div", { class: "flex flex-wrap items-center gap-1.5" },
+                  el("button", {
+                    id: "copy-prep-checklist",
+                    type: "button",
+                    class: "rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50",
+                    onClick: () => {
+                      const lines = [
+                        zh ? `檢查前須知與準備清單 — ${examTitle(sel.view, true)}` : `Pre-X-ray Preparation & Checklist — ${examTitle(sel.view, false)}`,
+                        zh ? `預約時間：${sel.date} ${sel.time}` : `Scheduled: ${sel.date} at ${sel.time}`,
+                        "",
+                        zh ? "檢查前注意事項：" : "Before Your X-ray:",
+                        ...dontList.map((x) => `- ${x}`),
+                        "",
+                        zh ? "當日需帶備物品：" : "What to Bring:",
+                        ...bringList.map((x) => `- ${x}`),
+                      ];
+                      navigator.clipboard?.writeText(lines.join("\n"));
+                      toast(zh ? "已複製檢查前準備清單。" : "Copied preparation checklist.");
+                    },
+                  }, zh ? "複製清單" : "Copy checklist"),
+                  el("button", {
+                    id: "print-prep-checklist",
+                    type: "button",
+                    class: "rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50",
+                    onClick: () => window.print?.(),
+                  }, zh ? "列印" : "Print"),
+                  el("button", {
+                    type: "button",
+                    class: "rounded border border-slate-300 px-2.5 py-1 text-xs font-semibold text-slate-600 hover:bg-slate-50",
+                    onClick: () => { selectedIdx = null; paint(); },
+                  }, zh ? "關閉" : "Close")
+                )
               ),
               el("div", { class: "mt-4 grid gap-4 md:grid-cols-2" },
                 el("div", { class: "rounded-lg border border-amber-200 bg-amber-50/60 p-4" },

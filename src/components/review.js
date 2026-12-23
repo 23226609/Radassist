@@ -1168,7 +1168,7 @@ export async function renderReviewPage({ target }) {
         ctrHeart = made;
         return;
       }
-      const out = setCtr(localCase, ctrHeart, made);
+      const out = setCtr(localCase, ctrHeart, made, filmSpacingAdjust(localCase?.imageId));
       setCase(out.c, edits);
       selectedTagKey = out.key;
       ctrHeart = null;
@@ -1225,10 +1225,7 @@ export async function renderReviewPage({ target }) {
     const id = getEffectiveCaseId();
     if (!id || !text) return;
     try {
-      const res = await api(`/cases/${encodeURIComponent(id)}/classify-tags`, {
-        method: "POST",
-        body: { sentences: [text] },
-      });
+      const res = await api.classifyTags(id, [text]);
       const label = res?.labels?.[0];
       if (!label) return;
       const cur = (localCase?.findingTags || []).find((t) => t.key === key);
@@ -1250,10 +1247,7 @@ export async function renderReviewPage({ target }) {
     render();
     try {
       const sentences = list.map((t) => t.text);
-      const res = await api(`/cases/${encodeURIComponent(id)}/classify-tags`, {
-        method: "POST",
-        body: { sentences },
-      });
+      const res = await api.classifyTags(id, sentences);
       const labels = Array.isArray(res?.labels) ? res.labels : [];
       let next = localCase;
       let changed = 0;
@@ -1272,7 +1266,7 @@ export async function renderReviewPage({ target }) {
         toast("AI confirmed all finding tags.");
       }
     } catch (err) {
-      toast(err.message || "AI check failed.", "error");
+      toast(err.message || "AI check failed.");
     } finally {
       classifyingTags = false;
       render();
@@ -1317,7 +1311,7 @@ export async function renderReviewPage({ target }) {
   }
 
   function changeView(value) {
-    setCase(refreshCtr({ ...localCase, view: cleanView(value) }), { tags: true, boxes: true });
+    setCase(refreshCtr({ ...localCase, view: cleanView(value) }, filmSpacingAdjust(localCase?.imageId)), { tags: true, boxes: true, lines: true });
     render();
   }
 
@@ -1635,6 +1629,10 @@ export async function renderReviewPage({ target }) {
       } else {
         stored = await persistClinicianEdits();
       }
+      if (!stored) {
+        preview?.close();
+        return;
+      }
       if (!(stored.reportText || "").trim()) {
         preview?.close();
         toast("No report has been saved for this case yet.");
@@ -1768,10 +1766,23 @@ export async function renderReviewPage({ target }) {
       const diffs = (Array.isArray(second?.differentials) ? second.differentials : [])
         .filter((d) => d && typeof d === "object" && String(d.diagnosis || "").trim());
       const part = (id, label, body) => el("p", { id, class: "mt-1 text-xs text-slate-700" }, el("b", {}, `${label}: `), body);
+      const tagsNow = Array.isArray(localCase?.findingTags) ? localCase.findingTags : [];
+      const curvAllNormal = tagsNow.length > 0 && !tagsNow.some((t) => t.abnormal);
+      const curvHasAbnormal = tagsNow.some((t) => t.abnormal);
+      const secondNormalRe = /^\s*(?:no\s+(?:acute|significant|active|abnormal|definite|evidence)|normal|unremarkable|nil)\b/i;
+      const secondSaysNormal = Boolean(second?.diagnosis) && secondNormalRe.test(second.diagnosis);
+      const hasDiscrepancy = Boolean(second?.diagnosis) && (
+        (curvAllNormal && !secondSaysNormal) || (curvHasAbnormal && secondSaysNormal)
+      );
       return el("div", { id: "second-opinion-panel", class: `card shrink-0 !p-3 ${showSecondOpinion && second ? "lg:max-h-[40vh] lg:overflow-y-auto" : ""}` },
         el("div", { class: "flex flex-wrap items-center justify-between gap-2" },
           el("div", { class: "flex flex-wrap items-center gap-1.5" },
             el("h2", { class: "text-base font-bold text-slate-900" }, "Second Reader"),
+            hasDiscrepancy && el("span", {
+              id: "second-opinion-discrepancy",
+              class: "rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900 ring-1 ring-inset ring-amber-300",
+              title: "CURV draft and Blind Second Reader differ on whether this film has acute findings.",
+            }, "Discrepancy"),
             el("span", { class: "text-xs text-slate-500" },
               second ? `Likely: ${second.diagnosis}` : autoRunning ? "Reading the film…" : "Not run yet")
           ),
@@ -2331,20 +2342,28 @@ export async function renderReviewPage({ target }) {
                 ),
                 el("div", { class: "flex shrink-0 items-center gap-1.5" },
                   el("span", { class: "rounded bg-white px-1.5 py-0.5 text-[10px] font-bold uppercase text-amber-800 ring-1 ring-amber-200" }, localCase.followUp.status || "pending"),
-                  localCase.followUp.status === "pending" && el("button", {
+                  localCase.followUp.status === "pending" && canEditReport(state.user) && el("button", {
                     type: "button",
                     class: "rounded border border-emerald-300 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800 hover:bg-emerald-100",
                     onClick: async () => {
-                      const res = await api.updateFollowUp(getEffectiveCaseId(), "scheduled");
-                      if (res?.case) { localCase = res.case; render(); toast("Follow-up marked scheduled."); }
+                      try {
+                        const res = await api.updateFollowUp(getEffectiveCaseId(), "scheduled");
+                        if (res?.case) { localCase = res.case; render(); toast("Follow-up marked scheduled."); }
+                      } catch (err) {
+                        toast(err.message || "Could not update follow-up.");
+                      }
                     },
                   }, "Mark scheduled"),
-                  localCase.followUp.status === "pending" && el("button", {
+                  localCase.followUp.status === "pending" && canEditReport(state.user) && el("button", {
                     type: "button",
                     class: "rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 hover:bg-slate-50",
                     onClick: async () => {
-                      const res = await api.updateFollowUp(getEffectiveCaseId(), "dismissed");
-                      if (res?.case) { localCase = res.case; render(); toast("Follow-up dismissed."); }
+                      try {
+                        const res = await api.updateFollowUp(getEffectiveCaseId(), "dismissed");
+                        if (res?.case) { localCase = res.case; render(); toast("Follow-up dismissed."); }
+                      } catch (err) {
+                        toast(err.message || "Could not update follow-up.");
+                      }
                     },
                   }, "Dismiss")
                 )
@@ -2451,7 +2470,7 @@ export async function renderReviewPage({ target }) {
           laySummaryCard({
             caseData: localCase,
             lang: patientLang,
-            onLang: (key) => { stopReadAloud(); patientLang = key; render(); },
+            onLang: (key) => { if (key !== patientLang) stopReadAloud(); patientLang = key; render(); },
             onRefresh: refresh,
             onRewrite: canEditReport(state.user) ? rewrite : null,
             rewriting: layBusy,

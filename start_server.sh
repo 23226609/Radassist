@@ -22,7 +22,7 @@ sleep 20
 # Launch FastAPI middleware (runs in background).
 # Serve middleware.py from this repo so the AI prompt stays version controlled.
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-"$PY" -m uvicorn middleware:app --port 8001 --host 0.0.0.0 &
+"$PY" -m uvicorn middleware:app --port 8001 --host "${MIDDLEWARE_HOST:-127.0.0.1}" &
 UV_PID=$!
 
 echo " All services started successfully!"

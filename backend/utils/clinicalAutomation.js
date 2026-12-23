@@ -13,8 +13,21 @@ const CRITICAL_PATTERNS = [
 ];
 
 const FOLLOW_UP_TRIGGER_RE = /\b(?:follow[- ]?up|repeat|re-?evaluate|re-?assess|recommend(?:ed|s)?|suggest(?:ed|s)?|advise[ds]?|interval)\b/i;
+const FOLLOW_UP_NEGATION_RE = /\b(?:no|not|without|neither)\b[^.]{0,35}\b(?:follow[- ]?up|repeat|further\s+imaging|recommend(?:ed)?|indicated|needed|necessary|required)\b/i;
 const FOLLOW_UP_TARGET_RE = /\b(?:cxr|chest\s+x-?ray|chest\s+radiograph|ct(?:\s+chest|\s+thorax)?|hrct|ultrasound|echo(?:cardiogram)?|imaging|film|weeks?|months?|days?|clinic|specialist|pulmonology|respiratory)\b/i;
 const TIMEFRAME_RE = /\b(?:in\s+)?(\d{1,2}\s*(?:[-–to]+\s*\d{1,2}\s*)?(?:days?|weeks?|months?|years?))\b/i;
+const THINKING_XML_RE = /<thinking>[\s\S]*?(?:<\/thinking>|$)/gi;
+const THINKING_HEAD_RE = /(^|\n)([ \t]*#*\s*Thinking\s*:?[ \t]*\n[\s\S]*?)(?=\n[ \t]*#*\s*(?:Findings|Impression|Conclusion|COMMENT|Radiologist remarks|Clinician-added findings)\s*:?[ \t]*\n|$)/gi;
+const REMARKS_RE = /(^|\n)[ \t]*#*\s*Radiologist remarks\s*:?[ \t]*\n[\s\S]*$/i;
+
+function stripHiddenSections(text) {
+  return String(text || '')
+    .replace(/\r\n/g, '\n')
+    .replace(THINKING_XML_RE, '')
+    .replace(THINKING_HEAD_RE, '$1')
+    .replace(REMARKS_RE, '$1')
+    .trim();
+}
 
 function squash(v, max = 300) {
   return String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
@@ -48,14 +61,17 @@ function detectCriticalFindings(tags = []) {
  * @returns {{ recommended: boolean, summary: string, timeframe: string, modality: string }}
  */
 function extractFollowUp(comment = '', reportText = '') {
+  const cleanReport = stripHiddenSections(reportText);
+  const cleanComment = stripHiddenSections(comment);
   const candidates = [
-    ...String(comment || '').split(/\n+|(?<=[.!?])\s+/),
-    ...String(reportText || '').split(/\n+|(?<=[.!?])\s+/),
+    ...cleanComment.split(/\n+|(?<=[.!?])\s+/),
+    ...cleanReport.split(/\n+|(?<=[.!?])\s+/),
   ]
     .map((s) => squash(s.replace(/^[-–—•]\s*/, ''), 240))
     .filter(Boolean);
 
   for (const line of candidates) {
+    if (FOLLOW_UP_NEGATION_RE.test(line)) continue;
     if (FOLLOW_UP_TRIGGER_RE.test(line) && FOLLOW_UP_TARGET_RE.test(line)) {
       const tfMatch = line.match(TIMEFRAME_RE);
       let modality = 'Follow-up';
@@ -85,23 +101,34 @@ function buildClinicalContextFromPatient(patient) {
   if (hist && !/^not recorded$/i.test(hist)) {
     parts.push(`History: ${hist}`);
   }
-  const labs = Array.isArray(patient.labResults) ? patient.labResults : [];
-  const abnormalLabs = labs
-    .filter((l) => l && l.abnormal && l.testName)
-    .slice(-3)
-    .map((l) => `${l.testName} ${l.value || ''}${l.unit ? ` ${l.unit}` : ''}`.trim());
-  if (abnormalLabs.length) {
-    parts.push(`Abnormal labs: ${abnormalLabs.join(', ')}`);
+  if (Array.isArray(patient.labResults)) {
+    const abnormalLabs = patient.labResults
+      .filter((l) => l && l.abnormal && l.testName)
+      .slice(-3)
+      .map((l) => `${l.testName} ${l.value || ''}${l.unit ? ` ${l.unit}` : ''}`.trim());
+    if (abnormalLabs.length) {
+      parts.push(`Abnormal labs: ${abnormalLabs.join(', ')}`);
+    }
+  } else {
+    const labText = squash(patient.labResults, 160);
+    if (labText && !/^not recorded$/i.test(labText)) {
+      parts.push(`Labs: ${labText}`);
+    }
   }
   const obs = Array.isArray(patient.observations) ? patient.observations : [];
   const latestObs = obs[obs.length - 1];
   if (latestObs) {
     const vitals = [];
-    if (latestObs.temperature != null) vitals.push(`Temp ${latestObs.temperature}°C`);
-    if (latestObs.spo2 != null) vitals.push(`SpO2 ${latestObs.spo2}%`);
-    if (latestObs.respiratoryRate != null) vitals.push(`RR ${latestObs.respiratoryRate}/min`);
-    if (latestObs.heartRate != null) vitals.push(`HR ${latestObs.heartRate} bpm`);
-    if (latestObs.systolicBp != null) vitals.push(`SBP ${latestObs.systolicBp} mmHg`);
+    const temp = latestObs.temp ?? latestObs.temperature;
+    const spo2 = latestObs.spo2;
+    const rr = latestObs.rr ?? latestObs.respiratoryRate;
+    const hr = latestObs.hr ?? latestObs.heartRate;
+    const sbp = latestObs.sbp ?? latestObs.systolicBp;
+    if (temp != null && String(temp).trim() !== '') vitals.push(`Temp ${temp}°C`);
+    if (spo2 != null && String(spo2).trim() !== '') vitals.push(`SpO2 ${spo2}%`);
+    if (rr != null && String(rr).trim() !== '') vitals.push(`RR ${rr}/min`);
+    if (hr != null && String(hr).trim() !== '') vitals.push(`HR ${hr} bpm`);
+    if (sbp != null && String(sbp).trim() !== '') vitals.push(`SBP ${sbp} mmHg`);
     if (vitals.length) parts.push(`Latest vitals: ${vitals.join(', ')}`);
   }
   return parts.join(' | ');

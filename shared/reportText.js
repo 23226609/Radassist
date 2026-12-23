@@ -98,6 +98,7 @@ export function normalizeReportShape(reportText) {
 // A Thinking block runs until the next heading of the report. COMMENT is the
 // heading that replaces Impression in the private-practice layout.
 const NEXT_HEADING = "Findings|Impression|Conclusion|COMMENT|Radiologist remarks|Clinician-added findings";
+const THINKING_XML = /<thinking>[\s\S]*?(?:<\/thinking>|$)/gi;
 const THINKING_BLOCK = new RegExp(
   `(^|\\n)([ \\t]*#*\\s*Thinking\\s*:?[ \\t]*\\n[\\s\\S]*?)(?=\\n[ \\t]*#*\\s*(?:${NEXT_HEADING})\\s*:?[ \\t]*\\n|$)`,
   "i"
@@ -106,7 +107,9 @@ const THINKING_BLOCK = new RegExp(
 // The model's reasoning is kept in the stored draft but never shown or exported.
 export function withoutThinking(reportText) {
   const src = String(reportText || "").replace(/\r\n/g, "\n");
-  const cleaned = src.replace(new RegExp(THINKING_BLOCK.source, "gi"), "$1");
+  const cleaned = src
+    .replace(THINKING_XML, "")
+    .replace(new RegExp(THINKING_BLOCK.source, "gi"), "$1");
   return cleaned.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 

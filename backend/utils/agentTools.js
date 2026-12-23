@@ -63,10 +63,14 @@ function comparableText(sourceReport) {
 }
 
 // One line of an official report for display: its IMPRESSION, else its FINDINGS, cut at the end of a
-// sentence. It is the report's own words, never rewritten.
+// sentence (ignoring numbered list prefixes like "1."). It is the report's own words, never rewritten.
 function oneLineOf(sourceReport) {
   const sections = mimic.reportSections(sourceReport?.text || '');
-  const pick = (name) => String(sections[name] || '').replace(/_{2,}/g, ' ').replace(/\s+/g, ' ').trim();
+  const pick = (name) => String(sections[name] || '')
+    .replace(/_{2,}/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/^\s*(?:\d{1,2}[.)]\s+|[-–—•]\s+)/, '')
+    .trim();
   const text = pick('IMPRESSION') || pick('FINDINGS') || squash(sourceReport?.text, 400);
   const first = (text.match(/^.*?[.!?](?=\s|$)/) || [text])[0].trim();
   return (first.length > 200 ? `${first.slice(0, 197).replace(/\s+\S*$/, '')}…` : first);

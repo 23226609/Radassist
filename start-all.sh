@@ -53,7 +53,7 @@ fi
 
 # 2. FastAPI middleware, from this repo so the AI prompt stays version controlled.
 free_port 8001
-(nohup "$PY" -m uvicorn middleware:app --port 8001 --host 0.0.0.0 > .logs/middleware.log 2>&1 &)
+(nohup "$PY" -m uvicorn middleware:app --port 8001 --host "${MIDDLEWARE_HOST:-127.0.0.1}" > .logs/middleware.log 2>&1 &)
 wait_for http://localhost:8001/health 30 "middleware :8001"
 
 # 3. Express backend.

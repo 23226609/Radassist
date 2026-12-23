@@ -85,18 +85,66 @@ _CURV_SECTION = re.compile(
     r"<(findings|thinking|impression)>\s*(.*?)\s*</\1>",
     re.IGNORECASE | re.DOTALL,
 )
+_CURV_OPEN_TAG = re.compile(r"<(findings|thinking|impression)>", re.IGNORECASE)
+_CURV_STRAY_TAG = re.compile(r"</?(?:findings|thinking|impression)\s*>", re.IGNORECASE)
+
+
+def _dedupe_repeated_sentences(text: str) -> str:
+    """Collapse greedy repetition loops (e.g. same sentence repeating 3+ times)
+    and drop a truncated trailing fragment left after a loop hits max_tokens."""
+    raw = str(text or "").strip()
+    if not raw:
+        return ""
+    parts = [p.strip() for p in re.split(r"(?<=[.!?])\s+|\n+", raw) if p.strip()]
+    if len(parts) < 2:
+        return raw
+    seen = set()
+    kept = []
+    dropped_repeat = False
+    for part in parts:
+        norm = re.sub(r"\s+", " ", part.lower()).strip()
+        if norm in seen:
+            dropped_repeat = True
+            continue
+        seen.add(norm)
+        kept.append(part)
+    # If we collapsed a repetition loop and the very last item is a cut-off
+    # sentence fragment (no terminal punctuation), drop it cleanly.
+    if dropped_repeat and len(kept) > 1 and not re.search(r"[.!?]$", kept[-1]):
+        kept.pop()
+    return " ".join(kept).strip()
 
 
 def _format_curv_report(text: str) -> str:
-    """Turn CURV's tagged reply into the three sections the review page shows."""
+    """Turn CURV's tagged reply into the three sections the review page shows,
+    including truncated/unclosed XML tags when generation hits max_tokens."""
+    src = str(text or "")
     found = {}
-    for match in _CURV_SECTION.finditer(text or ""):
+    for match in _CURV_SECTION.finditer(src):
         key = match.group(1).lower()
         body = match.group(2).strip()
         if body and key not in found:
             found[key] = body
+
+    # Fallback for unclosed tags (e.g. <findings>... truncated at max_tokens).
     if not found.get("findings") and not found.get("impression"):
-        return ""
+        markers = list(_CURV_OPEN_TAG.finditer(src))
+        for idx, m in enumerate(markers):
+            key = m.group(1).lower()
+            start = m.end()
+            end = markers[idx + 1].start() if idx + 1 < len(markers) else len(src)
+            body = _CURV_STRAY_TAG.sub("", src[start:end]).strip()
+            if body and key not in found:
+                found[key] = body
+
+    if found.get("findings"):
+        found["findings"] = _dedupe_repeated_sentences(_CURV_STRAY_TAG.sub("", found["findings"]))
+    if found.get("impression"):
+        found["impression"] = _dedupe_repeated_sentences(_CURV_STRAY_TAG.sub("", found["impression"]))
+
+    if not found.get("findings") and not found.get("impression"):
+        cleaned = _CURV_STRAY_TAG.sub("", src).strip()
+        return _dedupe_repeated_sentences(cleaned) if cleaned else ""
     parts = []
     for key, title in (("findings", "Findings"), ("thinking", "Thinking"), ("impression", "Impression")):
         if found.get(key):
@@ -367,9 +415,9 @@ def _ai_analyze(image_path: str) -> dict:
         ],
         # CURV-main GRPO max_completion_length.
         "max_tokens": 1536,
-        # ~/CURV-mlx/generation_config.json: greedy, repetition_penalty 1.05.
+        # Greedy decoding with slightly stronger repetition penalty to reduce loops.
         "temperature": 0.0,
-        "repetition_penalty": 1.05,
+        "repetition_penalty": 1.10,
     }
     response = requests.post(MLX_VLM_SERVER, json=payload, timeout=180)
     response.raise_for_status()

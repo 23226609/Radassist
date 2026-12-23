@@ -51,6 +51,7 @@ const ABBREVIATIONS = new Set([
 
 function stripListMarker(line) {
   return String(line || "")
+    .replace(/<\/?(?:findings|thinking|impression)\s*>/gi, " ")
     .replace(/^\s*#+\s*/, "")
     .replace(/^\s*(?:[-–—•+]\s+|\*\s+|\d{1,2}[.)]\s+)/, "")
     .replace(/\*\*/g, "")
@@ -259,7 +260,7 @@ export function tagsFromText(findingsText) {
 // The stored report text
 // ---------------------------------------------------------------------------
 
-const SECTION_HEAD = /^(?:#+\s*)?\**(findings|imaging findings|description of findings|impression|conclusion|comment)\**\s*(?::\s*(.*))?$/i;
+const SECTION_HEAD = /^(?:<\/?(?:findings|impression)\s*>|(?:#+\s*)?\**(findings|imaging findings|description of findings|impression|conclusion|comment)\**\s*(?::\s*(.*))?)$/i;
 
 function commentFromLines(lines) {
   return lines
@@ -283,6 +284,12 @@ export function parseReportSections(reportText) {
   for (const raw of body.split("\n")) {
     const head = SECTION_HEAD.exec(raw.trim());
     if (head) {
+      if (!head[1]) {
+        const isClose = /^<\//.test(raw.trim());
+        current = isClose ? "done" : (/findings/i.test(raw) ? "findings" : "impression");
+        if (current === "findings") sawFindingsHead = true;
+        continue;
+      }
       const name = head[1].toLowerCase();
       current = /findings/.test(name) ? "findings" : "impression";
       if (current === "findings") sawFindingsHead = true;

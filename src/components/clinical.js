@@ -40,7 +40,8 @@ function wardOf(bed) {
 }
 
 function num(value) {
-  const n = parseFloat(String(value ?? "").replace(/[^\d.]/g, ""));
+  const first = String(value ?? "").split("/")[0];
+  const n = parseFloat(first.replace(/[^\d.]/g, ""));
   return Number.isFinite(n) ? n : null;
 }
 
@@ -354,6 +355,13 @@ export async function renderMonitorPage({ target, patientId: focusId = "", embed
 
   async function saveVitals() {
     if (!canEdit || !selected) return;
+    const hasAny = ["hr", "rr", "sbp", "spo2", "temp", "wbc", "lactate", "crp"].some(
+      (k) => String(form[k] ?? "").trim() !== ""
+    );
+    if (!hasAny) {
+      toast("Enter at least one vital sign before saving.");
+      return;
+    }
     busy = true;
     paint();
     try {
@@ -364,6 +372,8 @@ export async function renderMonitorPage({ target, patientId: focusId = "", embed
         heartRate: form.hr ? `${form.hr} bpm` : selected.heartRate,
       });
       selected = data.patient;
+      patients = patients.map((p) => (p.patientId === selected.patientId ? selected : p));
+      trendHour = Math.min(11, Math.max(0, (selected.observations || []).length - 1));
       toast("Vitals recorded.");
       onSaved?.(selected);
     } catch (err) {
@@ -679,7 +689,7 @@ export async function renderNotesPage({ target, patientId: focusId = "", embedde
         note: form.note.trim(),
       };
       const rows = [...(selected.careNotes || []), row];
-      const data = await api.updatePatient(selected.patientId, { careNotes: rows, remarks: row.note });
+      const data = await api.updatePatient(selected.patientId, { careNotes: rows });
       selected = data.patient;
       form.note = "";
       toast("Note added to the chart.");

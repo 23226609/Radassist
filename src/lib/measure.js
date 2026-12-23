@@ -362,7 +362,7 @@ export function applyMagnification(line, magnification) {
       factor = magnification.factor;
       body = line.lengthMm / factor;
     }
-    if (!(body > 0) || !(factor >= MIN_FACTOR) || body >= line.lengthMm) {
+    if (!(body > 0) || !(factor >= MIN_FACTOR) || !(factor <= MAX_FACTOR) || body >= line.lengthMm) {
       body = null;
       factor = null;
     }
@@ -497,10 +497,11 @@ export function describeMeasurement(tag, measurements, { view = "", spacingName 
     const shown = useBody(heart) && useBody(thorax) ? diameters(heart, thorax) : (
       heart.lengthMm != null && thorax.lengthMm != null ? [heart.lengthMm / 10, thorax.lengthMm / 10] : null
     );
+    const ratioText = ratio != null ? ratio.toFixed(2) : "unavailable";
     const out = [
       `Greatest transverse cardiac diameter: ${useBody(heart) ? figure(heart) : (heart.lengthMm == null ? `${Math.round(heart.lengthPx)} px` : `${(heart.lengthMm / 10).toFixed(1)} cm film size`)}.`,
       `Greatest inner thoracic diameter: ${useBody(thorax) ? figure(thorax) : (thorax.lengthMm == null ? `${Math.round(thorax.lengthPx)} px` : `${(thorax.lengthMm / 10).toFixed(1)} cm film size`)}.`,
-      `Cardiothoracic ratio: ${ratio.toFixed(2)}${shown ? ` (${shown.map((n) => n.toFixed(1)).join(" : ")})` : ""}.`,
+      `Cardiothoracic ratio: ${ratioText}${shown ? ` (${shown.map((n) => n.toFixed(1)).join(" : ")})` : ""}.`,
       policy.classifyCtr
         ? `On an erect PA film a ratio of ${CTR_PA_LIMIT.toFixed(2)} or below is normal.`
         : `The PA threshold of ${CTR_PA_LIMIT.toFixed(2)} is not applied. ${policy.reason}`,

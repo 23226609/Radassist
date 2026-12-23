@@ -69,7 +69,15 @@ export async function rasterBlocks(blocks, raster = rasterText) {
     const text = b.type === "field" ? `${b.label}: ${b.value}` : b.text;
     if (STYLE[b.type] && needsRaster(text)) {
       const [size, bold] = STYLE[b.type];
-      out.push({ type: "rasterlines", lines: await raster(text, { size, bold }), gap: 0 });
+      out.push({
+        type: "rasterlines",
+        origType: b.type,
+        label: b.label || "",
+        date: b.date || "",
+        endorsed: Boolean(b.endorsed),
+        lines: await raster(text, { size, bold }),
+        gap: 0,
+      });
     } else out.push(b);
   }
   return out;

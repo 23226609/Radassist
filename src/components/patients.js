@@ -12,7 +12,7 @@ import { emptyState, bookingWhen } from "../lib/ui.js";
 import { statusLabel } from "../lib/caseStatus.js";
 import { CASES_CHANGED } from "../lib/analysisJob.js";
 import { forgetPatients } from "../lib/records.js";
-import { canEditPatient, canEditReport, canUpload, canRequestExam, isTechnician, isAdmin as roleIsAdmin } from "../lib/roles.js";
+import { canEditPatient, canEditReport, canUpload, canRequestExam, isTechnician, isReferringDoctor, isAdmin as roleIsAdmin } from "../lib/roles.js";
 import { reviewState, cmsAssessmentStamp } from "./clinical.js";
 import { sepsisButton, careNotesButton, PATIENT_UPDATED, isChartWindow } from "../lib/chartWindow.js";
 import { EXAMINATION, BODY_PART } from "../../shared/radiologyRequest.js";
@@ -77,6 +77,8 @@ let activeBookingKeys = null;
 export async function renderPatientsPage({ target, signal } = {}) {
   let q = state.query?.q || "";
   let patients = [];
+  let pendingFollowUps = [];
+  let pendingFollowUpCount = 0;
   let loading = true;
   let error = "";
   let page = 1;
@@ -123,6 +125,15 @@ export async function renderPatientsPage({ target, signal } = {}) {
       patients = data.patients || [];
       for (const id of [...selected]) {
         if (!patients.some((p) => p.patientId === id)) selected.delete(id);
+      }
+      if (isReferringDoctor(state.user) && typeof api.handoverSummary === "function") {
+        try {
+          const ho = await api.handoverSummary();
+          if (target._patientGen === gen && seq === refreshSeq) {
+            pendingFollowUps = Array.isArray(ho?.followUpCases) ? ho.followUpCases : [];
+            pendingFollowUpCount = Number(ho?.counts?.pendingFollowUp || pendingFollowUps.length || 0);
+          }
+        } catch { /* non-blocking */ }
       }
     } catch (err) {
       if (seq !== refreshSeq) return;
@@ -186,6 +197,22 @@ export async function renderPatientsPage({ target, signal } = {}) {
               class: "flex items-center gap-1 rounded bg-yellow-400 px-2 py-0.5 text-xs font-bold text-black shadow hover:bg-yellow-300",
               onClick: () => { showAll = !showAll; render(); },
             }, showAll ? "Hide full index" : `View All Patients (${patients.length})`)
+          )
+        ),
+        isReferringDoctor(state.user) && pendingFollowUpCount > 0 && el("div", {
+          id: "doctor-followup-banner",
+          class: "my-2 flex flex-wrap items-center justify-between gap-2 rounded border border-amber-400 bg-amber-50 px-3 py-2 text-xs text-amber-950 shadow-sm",
+        },
+          el("div", { class: "flex items-center gap-2 font-semibold" },
+            svgIcon("alert-triangle", { size: 14, class: "text-amber-700" }),
+            `Follow-up Action Needed: ${pendingFollowUpCount} endorsed report(s) recommend follow-up`
+          ),
+          el("div", { class: "flex flex-wrap items-center gap-1.5" },
+            ...pendingFollowUps.slice(0, 3).map((c) => el("button", {
+              type: "button",
+              class: "rounded border border-amber-500 bg-white px-2 py-0.5 text-[11px] font-semibold text-amber-900 hover:bg-amber-100",
+              onClick: () => openCase(c.caseId),
+            }, `${c.caseId} (${c.patientName || c.patientId || "Patient"})`))
           )
         ),
         el("form", {
@@ -564,6 +591,9 @@ export async function renderPatientPage({ target, patientId: givenId = "", embed
     if (bookedDay && !dayCanTakeBooking(slotDays[bookedDay])) {
       bookedDay = "";
       bookedTime = "";
+    } else if (!next && bookedDay && bookedTime) {
+      const slot = (slotDays[bookedDay]?.slots || []).find((s) => s.time === bookedTime);
+      if (slot && slot.full) bookedTime = "";
     }
     paint();
   }

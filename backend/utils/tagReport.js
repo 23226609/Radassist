@@ -39,4 +39,9 @@ async function isNormalSentence(sentence) {
   return tags.isNormalSentence(sentence);
 }
 
-module.exports = { derive, assemble, isNormalSentence };
+async function normalChecker() {
+  const { tags } = await modules();
+  return tags.isNormalSentence;
+}
+
+module.exports = { derive, assemble, isNormalSentence, normalChecker };

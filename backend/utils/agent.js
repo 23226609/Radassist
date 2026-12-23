@@ -439,7 +439,12 @@ async function runAgent({ caseDoc, userId, allowNotify = false } = {}, overrides
 
   const stored = caseDoc.agentResult?.tools && typeof caseDoc.agentResult.tools === 'object' ? caseDoc.agentResult.tools : {};
   const startTools = {};
-  for (const name of TOOL_NAMES) if (stored[name] && isCurrent(name, stored[name], ctx.diagnosis)) startTools[name] = stored[name];
+  for (const name of TOOL_NAMES) {
+    const entry = stored[name];
+    if (entry && !entry.claimed && (entry.output !== undefined || entry.error) && isCurrent(name, entry, ctx.diagnosis)) {
+      startTools[name] = entry;
+    }
+  }
   const reused = Object.keys(startTools);
 
   const graph = buildGraph(ctx);

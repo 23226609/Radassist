@@ -317,9 +317,13 @@ exports.getCase = catchAsync(async (req, res, next) => {
 
 exports.createCase = catchAsync(async (req, res, next) => {
   if (!req.file) return next(ApiError.badRequest('Please upload an X-Ray image.'));
-  const { patientId, age, sex, history } = req.body || {};
+  const rawBody = req.body || {};
+  const patientId = typeof rawBody.patientId === 'string' ? rawBody.patientId.trim() : '';
+  const age = typeof rawBody.age === 'string' ? rawBody.age.trim() : '';
+  const sex = typeof rawBody.sex === 'string' ? rawBody.sex.trim() : '';
+  const history = typeof rawBody.history === 'string' ? rawBody.history.trim() : '';
   if (!patientId) return next(ApiError.badRequest('patientId is required.'));
-  const names = nameFieldsFrom(req.body || {});
+  const names = nameFieldsFrom(rawBody);
   if (!names.firstName || !names.lastName) {
     return next(ApiError.badRequest('First name and last name are required.'));
   }
@@ -397,7 +401,7 @@ exports.createCase = catchAsync(async (req, res, next) => {
     } catch (err) {
       if (tmpPath) await fs.promises.unlink(tmpPath).catch(() => {});
       await deleteGridFile(imageId);
-      await restoreOpenRequest(requestCaseId);
+      await restoreOpenRequest(requestCaseId, imageId);
       return next(ApiError.badRequest(err.message || 'The film was not saved. The request is still open.'));
     }
   }
@@ -449,7 +453,14 @@ exports.createCase = catchAsync(async (req, res, next) => {
     tmpPath = await writeAnalysisFile(doc, film.buffer);
   } catch (err) {
     if (tmpPath) await fs.promises.unlink(tmpPath).catch(() => {});
-    if (!doc) await deleteGridFile(imageId);
+    if (!doc) {
+      await deleteGridFile(imageId);
+    } else {
+      await Case.updateOne(
+        { caseId: doc.caseId },
+        { $set: { analysisState: 'failed', diagnosis: 'Report needs a manual draft', status: 'pending_approve' } }
+      ).catch(() => {});
+    }
     throw err;
   }
 
@@ -497,8 +508,15 @@ function enqueueAnalysis(doc, userId, tmpPath) {
   });
 }
 
-async function restoreOpenRequest(requestCaseId) {
-  await Case.updateOne({ caseId: requestCaseId }, {
+async function restoreOpenRequest(requestCaseId, claimedImageId = null) {
+  const filter = { caseId: requestCaseId };
+  if (claimedImageId) {
+    filter.status = 'pending';
+    filter.imageId = claimedImageId;
+  } else {
+    filter.status = 'requested';
+  }
+  await Case.updateOne(filter, {
     $set: {
       status: 'requested',
       analysisState: 'none',
@@ -666,112 +684,6 @@ exports.confirmArrival = catchAsync(async (req, res, next) => {
   res.json({ success: true, case: toPublicCase(c, publicCaseOpts(req, c)) });
 });
 
-// GET /api/cases/handover-summary
-exports.handoverSummary = catchAsync(async (req, res) => {
-  const [pendingCases, urgentCases, followUpCases, requestedCases] = await Promise.all([
-    Case.find({ ...OWNED, status: 'pending_approve' })
-      .sort({ urgent: -1, createdAt: -1 })
-      .limit(20)
-      .select('caseId patientId patientName diagnosis urgent createdAt')
-      .lean(),
-    Case.find({ ...OWNED, status: { $ne: 'finalized' }, urgent: true })
-      .sort({ createdAt: -1 })
-      .limit(20)
-      .select('caseId patientId patientName status diagnosis createdAt')
-      .lean(),
-    Case.find({ ...OWNED, status: 'finalized', 'followUp.recommended': true, 'followUp.status': 'pending' })
-      .sort({ finalizedAt: -1 })
-      .limit(20)
-      .select('caseId patientId patientName followUp finalizedAt')
-      .lean(),
-    Case.find({ ...OWNED, status: 'requested' })
-      .sort({ scheduledAt: 1 })
-      .limit(20)
-      .select('caseId patientId patientName scheduledAt urgent')
-      .lean(),
-  ]);
-
-  res.json({
-    success: true,
-    generatedAt: new Date().toISOString(),
-    counts: {
-      pendingEndorsement: pendingCases.length,
-      urgentOpen: urgentCases.length,
-      pendingFollowUp: followUpCases.length,
-      requestedOpen: requestedCases.length,
-    },
-    pendingCases,
-    urgentCases,
-    followUpCases,
-    requestedCases,
-  });
-});
-
-// POST /api/cases/sla-check
-exports.runSlaCheck = catchAsync(async (req, res) => {
-  const mins = req.body?.thresholdMinutes;
-  const sent = await notes.checkUrgentSlaReminders(mins);
-  res.json({ success: true, count: sent.length });
-});
-
-// POST /api/cases/:id/follow-up
-exports.updateFollowUp = catchAsync(async (req, res, next) => {
-  const c = await findCaseByAnyId(req.params.id);
-  if (!c) return next(ApiError.notFound(`Case ${req.params.id} not found`));
-  const status = String(req.body?.status || '').trim();
-  if (!['pending', 'scheduled', 'dismissed'].includes(status)) {
-    return next(ApiError.badRequest('status must be pending, scheduled, or dismissed.'));
-  }
-  c.followUp = {
-    ...(c.followUp || {}),
-    recommended: true,
-    status,
-    updatedBy: req.user.userId,
-    updatedAt: new Date(),
-  };
-  await c.save();
-  await addAuditLog(req.user.userId, 'CASE_UPDATED', `Marked follow-up ${status} for ${c.caseId}`, c.caseId);
-  res.json({ success: true, case: toPublicCase(c, publicCaseOpts(req, c)) });
-});
-
-// POST /api/cases/:id/classify-tags
-// Uses Azure OpenAI to classify finding sentences as normal or abnormal
-// (with local denial-rule safeguard and fallback).
-exports.classifyTags = catchAsync(async (req, res, next) => {
-  const c = await findCaseByAnyId(req.params.id);
-  if (!c) return next(ApiError.notFound(`Case ${req.params.id} not found`));
-
-  const requested = Array.isArray(req.body?.sentences)
-    ? req.body.sentences.map((s) => String(s || '').replace(/\s+/g, ' ').trim()).filter(Boolean)
-    : null;
-  const sentences = requested || plainTags(c.findingTags).map((t) => t.text).filter(Boolean);
-  if (!sentences.length) {
-    return res.json({ success: true, ai: false, labels: [] });
-  }
-
-  let labels = [];
-  let ai = false;
-  if (azureFindings.isConfigured()) {
-    try {
-      labels = await azureFindings.classifySentences(sentences, tagReport.isNormalSentence);
-      ai = true;
-    } catch (err) {
-      console.warn('[classifyTags] Azure classification failed, using local fallback:', err.message);
-    }
-  }
-  if (!labels.length) {
-    labels = await Promise.all(
-      sentences.map(async (text) => ({
-        text,
-        abnormal: !(await tagReport.isNormalSentence(text)),
-        source: 'local',
-      }))
-    );
-  }
-
-  res.json({ success: true, ai, labels });
-});
-
 exports.analyzeCase = catchAsync(async (req, res, next) => {
   const c = await findCaseByAnyId(req.params.id);
   if (!c) return next(ApiError.notFound(`Case ${req.params.id} not found`));
@@ -925,7 +837,13 @@ async function finishAnalysis({ caseId, tmpPath, patientId, age, sex, history, u
     if (tmpPath) await fs.promises.unlink(tmpPath).catch(() => {});
   }
 
-  const c = await Case.findOne({ caseId });
+  let c;
+  try {
+    c = await Case.findOne({ caseId });
+  } catch (err) {
+    console.error('[finishAnalysis] could not load case after analysis:', err.message);
+    return;
+  }
   if (!c || c.status === 'finalized') return;
 
   // One tag per FINDINGS sentence and the COMMENT line. Thinking stays inside the
@@ -1010,9 +928,10 @@ async function placeFilmBoxes(c, userId) {
   let tagsReclassified = false;
   if (tags.length) {
     try {
+      const isNormal = await tagReport.normalChecker();
       const labeled = await azureFindings.classifySentences(
         tags.map((t) => t.text),
-        tagReport.isNormalSentence
+        isNormal
       );
       if (Array.isArray(labeled) && labeled.length === tags.length) {
         tags = tags.map((t, i) => ({ ...t, abnormal: Boolean(labeled[i]?.abnormal) }));
@@ -1164,112 +1083,6 @@ exports.updateCase = catchAsync(async (req, res, next) => {
   res.json({ success: true, case: toPublicCase(c, publicCaseOpts(req, c)) });
 });
 
-// GET /api/cases/handover-summary
-exports.handoverSummary = catchAsync(async (req, res) => {
-  const [pendingCases, urgentCases, followUpCases, requestedCases] = await Promise.all([
-    Case.find({ ...OWNED, status: 'pending_approve' })
-      .sort({ urgent: -1, createdAt: -1 })
-      .limit(20)
-      .select('caseId patientId patientName diagnosis urgent createdAt')
-      .lean(),
-    Case.find({ ...OWNED, status: { $ne: 'finalized' }, urgent: true })
-      .sort({ createdAt: -1 })
-      .limit(20)
-      .select('caseId patientId patientName status diagnosis createdAt')
-      .lean(),
-    Case.find({ ...OWNED, status: 'finalized', 'followUp.recommended': true, 'followUp.status': 'pending' })
-      .sort({ finalizedAt: -1 })
-      .limit(20)
-      .select('caseId patientId patientName followUp finalizedAt')
-      .lean(),
-    Case.find({ ...OWNED, status: 'requested' })
-      .sort({ scheduledAt: 1 })
-      .limit(20)
-      .select('caseId patientId patientName scheduledAt urgent')
-      .lean(),
-  ]);
-
-  res.json({
-    success: true,
-    generatedAt: new Date().toISOString(),
-    counts: {
-      pendingEndorsement: pendingCases.length,
-      urgentOpen: urgentCases.length,
-      pendingFollowUp: followUpCases.length,
-      requestedOpen: requestedCases.length,
-    },
-    pendingCases,
-    urgentCases,
-    followUpCases,
-    requestedCases,
-  });
-});
-
-// POST /api/cases/sla-check
-exports.runSlaCheck = catchAsync(async (req, res) => {
-  const mins = req.body?.thresholdMinutes;
-  const sent = await notes.checkUrgentSlaReminders(mins);
-  res.json({ success: true, count: sent.length });
-});
-
-// POST /api/cases/:id/follow-up
-exports.updateFollowUp = catchAsync(async (req, res, next) => {
-  const c = await findCaseByAnyId(req.params.id);
-  if (!c) return next(ApiError.notFound(`Case ${req.params.id} not found`));
-  const status = String(req.body?.status || '').trim();
-  if (!['pending', 'scheduled', 'dismissed'].includes(status)) {
-    return next(ApiError.badRequest('status must be pending, scheduled, or dismissed.'));
-  }
-  c.followUp = {
-    ...(c.followUp || {}),
-    recommended: true,
-    status,
-    updatedBy: req.user.userId,
-    updatedAt: new Date(),
-  };
-  await c.save();
-  await addAuditLog(req.user.userId, 'CASE_UPDATED', `Marked follow-up ${status} for ${c.caseId}`, c.caseId);
-  res.json({ success: true, case: toPublicCase(c, publicCaseOpts(req, c)) });
-});
-
-// POST /api/cases/:id/classify-tags
-// Uses Azure OpenAI to classify finding sentences as normal or abnormal
-// (with local denial-rule safeguard and fallback).
-exports.classifyTags = catchAsync(async (req, res, next) => {
-  const c = await findCaseByAnyId(req.params.id);
-  if (!c) return next(ApiError.notFound(`Case ${req.params.id} not found`));
-
-  const requested = Array.isArray(req.body?.sentences)
-    ? req.body.sentences.map((s) => String(s || '').replace(/\s+/g, ' ').trim()).filter(Boolean)
-    : null;
-  const sentences = requested || plainTags(c.findingTags).map((t) => t.text).filter(Boolean);
-  if (!sentences.length) {
-    return res.json({ success: true, ai: false, labels: [] });
-  }
-
-  let labels = [];
-  let ai = false;
-  if (azureFindings.isConfigured()) {
-    try {
-      labels = await azureFindings.classifySentences(sentences, tagReport.isNormalSentence);
-      ai = true;
-    } catch (err) {
-      console.warn('[classifyTags] Azure classification failed, using local fallback:', err.message);
-    }
-  }
-  if (!labels.length) {
-    labels = await Promise.all(
-      sentences.map(async (text) => ({
-        text,
-        abnormal: !(await tagReport.isNormalSentence(text)),
-        source: 'local',
-      }))
-    );
-  }
-
-  res.json({ success: true, ai, labels });
-});
-
 exports.finalizeCase = catchAsync(async (req, res, next) => {
   const c = await findCaseByAnyId(req.params.id);
   if (!c) return next(ApiError.notFound(`Case ${req.params.id} not found`));
@@ -1307,112 +1120,6 @@ exports.finalizeCase = catchAsync(async (req, res, next) => {
   // endorsement down and a failure cannot undo it.
   c.laySummaryState = await queueLaySummary(c, { userId: req.user.userId });
   res.json({ success: true, case: toPublicCase(c, publicCaseOpts(req, c)) });
-});
-
-// GET /api/cases/handover-summary
-exports.handoverSummary = catchAsync(async (req, res) => {
-  const [pendingCases, urgentCases, followUpCases, requestedCases] = await Promise.all([
-    Case.find({ ...OWNED, status: 'pending_approve' })
-      .sort({ urgent: -1, createdAt: -1 })
-      .limit(20)
-      .select('caseId patientId patientName diagnosis urgent createdAt')
-      .lean(),
-    Case.find({ ...OWNED, status: { $ne: 'finalized' }, urgent: true })
-      .sort({ createdAt: -1 })
-      .limit(20)
-      .select('caseId patientId patientName status diagnosis createdAt')
-      .lean(),
-    Case.find({ ...OWNED, status: 'finalized', 'followUp.recommended': true, 'followUp.status': 'pending' })
-      .sort({ finalizedAt: -1 })
-      .limit(20)
-      .select('caseId patientId patientName followUp finalizedAt')
-      .lean(),
-    Case.find({ ...OWNED, status: 'requested' })
-      .sort({ scheduledAt: 1 })
-      .limit(20)
-      .select('caseId patientId patientName scheduledAt urgent')
-      .lean(),
-  ]);
-
-  res.json({
-    success: true,
-    generatedAt: new Date().toISOString(),
-    counts: {
-      pendingEndorsement: pendingCases.length,
-      urgentOpen: urgentCases.length,
-      pendingFollowUp: followUpCases.length,
-      requestedOpen: requestedCases.length,
-    },
-    pendingCases,
-    urgentCases,
-    followUpCases,
-    requestedCases,
-  });
-});
-
-// POST /api/cases/sla-check
-exports.runSlaCheck = catchAsync(async (req, res) => {
-  const mins = req.body?.thresholdMinutes;
-  const sent = await notes.checkUrgentSlaReminders(mins);
-  res.json({ success: true, count: sent.length });
-});
-
-// POST /api/cases/:id/follow-up
-exports.updateFollowUp = catchAsync(async (req, res, next) => {
-  const c = await findCaseByAnyId(req.params.id);
-  if (!c) return next(ApiError.notFound(`Case ${req.params.id} not found`));
-  const status = String(req.body?.status || '').trim();
-  if (!['pending', 'scheduled', 'dismissed'].includes(status)) {
-    return next(ApiError.badRequest('status must be pending, scheduled, or dismissed.'));
-  }
-  c.followUp = {
-    ...(c.followUp || {}),
-    recommended: true,
-    status,
-    updatedBy: req.user.userId,
-    updatedAt: new Date(),
-  };
-  await c.save();
-  await addAuditLog(req.user.userId, 'CASE_UPDATED', `Marked follow-up ${status} for ${c.caseId}`, c.caseId);
-  res.json({ success: true, case: toPublicCase(c, publicCaseOpts(req, c)) });
-});
-
-// POST /api/cases/:id/classify-tags
-// Uses Azure OpenAI to classify finding sentences as normal or abnormal
-// (with local denial-rule safeguard and fallback).
-exports.classifyTags = catchAsync(async (req, res, next) => {
-  const c = await findCaseByAnyId(req.params.id);
-  if (!c) return next(ApiError.notFound(`Case ${req.params.id} not found`));
-
-  const requested = Array.isArray(req.body?.sentences)
-    ? req.body.sentences.map((s) => String(s || '').replace(/\s+/g, ' ').trim()).filter(Boolean)
-    : null;
-  const sentences = requested || plainTags(c.findingTags).map((t) => t.text).filter(Boolean);
-  if (!sentences.length) {
-    return res.json({ success: true, ai: false, labels: [] });
-  }
-
-  let labels = [];
-  let ai = false;
-  if (azureFindings.isConfigured()) {
-    try {
-      labels = await azureFindings.classifySentences(sentences, tagReport.isNormalSentence);
-      ai = true;
-    } catch (err) {
-      console.warn('[classifyTags] Azure classification failed, using local fallback:', err.message);
-    }
-  }
-  if (!labels.length) {
-    labels = await Promise.all(
-      sentences.map(async (text) => ({
-        text,
-        abnormal: !(await tagReport.isNormalSentence(text)),
-        source: 'local',
-      }))
-    );
-  }
-
-  res.json({ success: true, ai, labels });
 });
 
 // Write the lay summary again (after a failure, or when Azure was not set up at endorsement).
@@ -1477,112 +1184,6 @@ exports.revokeShareLink = catchAsync(async (req, res, next) => {
     c.caseId || String(c._id)
   );
   res.json({ success: true, case: toPublicCase(c, publicCaseOpts(req, c)) });
-});
-
-// GET /api/cases/handover-summary
-exports.handoverSummary = catchAsync(async (req, res) => {
-  const [pendingCases, urgentCases, followUpCases, requestedCases] = await Promise.all([
-    Case.find({ ...OWNED, status: 'pending_approve' })
-      .sort({ urgent: -1, createdAt: -1 })
-      .limit(20)
-      .select('caseId patientId patientName diagnosis urgent createdAt')
-      .lean(),
-    Case.find({ ...OWNED, status: { $ne: 'finalized' }, urgent: true })
-      .sort({ createdAt: -1 })
-      .limit(20)
-      .select('caseId patientId patientName status diagnosis createdAt')
-      .lean(),
-    Case.find({ ...OWNED, status: 'finalized', 'followUp.recommended': true, 'followUp.status': 'pending' })
-      .sort({ finalizedAt: -1 })
-      .limit(20)
-      .select('caseId patientId patientName followUp finalizedAt')
-      .lean(),
-    Case.find({ ...OWNED, status: 'requested' })
-      .sort({ scheduledAt: 1 })
-      .limit(20)
-      .select('caseId patientId patientName scheduledAt urgent')
-      .lean(),
-  ]);
-
-  res.json({
-    success: true,
-    generatedAt: new Date().toISOString(),
-    counts: {
-      pendingEndorsement: pendingCases.length,
-      urgentOpen: urgentCases.length,
-      pendingFollowUp: followUpCases.length,
-      requestedOpen: requestedCases.length,
-    },
-    pendingCases,
-    urgentCases,
-    followUpCases,
-    requestedCases,
-  });
-});
-
-// POST /api/cases/sla-check
-exports.runSlaCheck = catchAsync(async (req, res) => {
-  const mins = req.body?.thresholdMinutes;
-  const sent = await notes.checkUrgentSlaReminders(mins);
-  res.json({ success: true, count: sent.length });
-});
-
-// POST /api/cases/:id/follow-up
-exports.updateFollowUp = catchAsync(async (req, res, next) => {
-  const c = await findCaseByAnyId(req.params.id);
-  if (!c) return next(ApiError.notFound(`Case ${req.params.id} not found`));
-  const status = String(req.body?.status || '').trim();
-  if (!['pending', 'scheduled', 'dismissed'].includes(status)) {
-    return next(ApiError.badRequest('status must be pending, scheduled, or dismissed.'));
-  }
-  c.followUp = {
-    ...(c.followUp || {}),
-    recommended: true,
-    status,
-    updatedBy: req.user.userId,
-    updatedAt: new Date(),
-  };
-  await c.save();
-  await addAuditLog(req.user.userId, 'CASE_UPDATED', `Marked follow-up ${status} for ${c.caseId}`, c.caseId);
-  res.json({ success: true, case: toPublicCase(c, publicCaseOpts(req, c)) });
-});
-
-// POST /api/cases/:id/classify-tags
-// Uses Azure OpenAI to classify finding sentences as normal or abnormal
-// (with local denial-rule safeguard and fallback).
-exports.classifyTags = catchAsync(async (req, res, next) => {
-  const c = await findCaseByAnyId(req.params.id);
-  if (!c) return next(ApiError.notFound(`Case ${req.params.id} not found`));
-
-  const requested = Array.isArray(req.body?.sentences)
-    ? req.body.sentences.map((s) => String(s || '').replace(/\s+/g, ' ').trim()).filter(Boolean)
-    : null;
-  const sentences = requested || plainTags(c.findingTags).map((t) => t.text).filter(Boolean);
-  if (!sentences.length) {
-    return res.json({ success: true, ai: false, labels: [] });
-  }
-
-  let labels = [];
-  let ai = false;
-  if (azureFindings.isConfigured()) {
-    try {
-      labels = await azureFindings.classifySentences(sentences, tagReport.isNormalSentence);
-      ai = true;
-    } catch (err) {
-      console.warn('[classifyTags] Azure classification failed, using local fallback:', err.message);
-    }
-  }
-  if (!labels.length) {
-    labels = await Promise.all(
-      sentences.map(async (text) => ({
-        text,
-        abnormal: !(await tagReport.isNormalSentence(text)),
-        source: 'local',
-      }))
-    );
-  }
-
-  res.json({ success: true, ai, labels });
 });
 
 async function findSharedCase(token) {
@@ -1893,13 +1494,15 @@ exports.secondOpinionCase = catchAsync(async (req, res, next) => {
   }
 
   // Saved with a targeted update, so a draft edit made while Azure was thinking is not overwritten.
-  const fusionResult = { ...result, generatedAt: new Date().toISOString() };
+  const now = new Date();
+  const fusionResult = { ...result, generatedAt: now.toISOString() };
   await Case.updateOne({ caseId: c.caseId }, {
-    $set: { fusionResult, secondOpinionState: 'done', secondOpinionError: '' },
+    $set: { fusionResult, secondOpinionState: 'done', secondOpinionError: '', secondOpinionAt: now },
   });
   c.fusionResult = fusionResult;
   c.secondOpinionState = 'done';
   c.secondOpinionError = '';
+  c.secondOpinionAt = now;
 
   await addAuditLog(
     req.user.userId,
@@ -2005,41 +1608,58 @@ exports.summariseDiagnosis = catchAsync(async (req, res, next) => {
 
 // GET /api/cases/handover-summary
 exports.handoverSummary = catchAsync(async (req, res) => {
-  const [pendingCases, urgentCases, followUpCases, requestedCases] = await Promise.all([
+  const isTech = req.user.role === 'technician';
+  const requestedAll = await Case.find({ ...OWNED, status: 'requested' })
+    .select('caseId patientId patientName scheduledAt urgent')
+    .lean();
+  requestedAll.sort((a, b) => new Date(a.scheduledAt || 0) - new Date(b.scheduledAt || 0));
+  const requestedCases = requestedAll.slice(0, 20);
+
+  if (isTech) {
+    return res.json({
+      success: true,
+      generatedAt: new Date().toISOString(),
+      counts: {
+        pendingEndorsement: 0,
+        urgentOpen: 0,
+        pendingFollowUp: 0,
+        requestedOpen: requestedAll.length,
+      },
+      pendingCases: [],
+      urgentCases: [],
+      followUpCases: [],
+      requestedCases,
+    });
+  }
+
+  const [pendingAll, urgentAll, followUpAll] = await Promise.all([
     Case.find({ ...OWNED, status: 'pending_approve' })
-      .sort({ urgent: -1, createdAt: -1 })
-      .limit(20)
       .select('caseId patientId patientName diagnosis urgent createdAt')
       .lean(),
     Case.find({ ...OWNED, status: { $ne: 'finalized' }, urgent: true })
-      .sort({ createdAt: -1 })
-      .limit(20)
       .select('caseId patientId patientName status diagnosis createdAt')
       .lean(),
     Case.find({ ...OWNED, status: 'finalized', 'followUp.recommended': true, 'followUp.status': 'pending' })
-      .sort({ finalizedAt: -1 })
-      .limit(20)
       .select('caseId patientId patientName followUp finalizedAt')
       .lean(),
-    Case.find({ ...OWNED, status: 'requested' })
-      .sort({ scheduledAt: 1 })
-      .limit(20)
-      .select('caseId patientId patientName scheduledAt urgent')
-      .lean(),
   ]);
+
+  pendingAll.sort((a, b) => (Number(Boolean(b.urgent)) - Number(Boolean(a.urgent))) || (new Date(b.createdAt || 0) - new Date(a.createdAt || 0)));
+  urgentAll.sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+  followUpAll.sort((a, b) => new Date(b.finalizedAt || 0) - new Date(a.finalizedAt || 0));
 
   res.json({
     success: true,
     generatedAt: new Date().toISOString(),
     counts: {
-      pendingEndorsement: pendingCases.length,
-      urgentOpen: urgentCases.length,
-      pendingFollowUp: followUpCases.length,
-      requestedOpen: requestedCases.length,
+      pendingEndorsement: pendingAll.length,
+      urgentOpen: urgentAll.length,
+      pendingFollowUp: followUpAll.length,
+      requestedOpen: requestedAll.length,
     },
-    pendingCases,
-    urgentCases,
-    followUpCases,
+    pendingCases: pendingAll.slice(0, 20),
+    urgentCases: urgentAll.slice(0, 20),
+    followUpCases: followUpAll.slice(0, 20),
     requestedCases,
   });
 });
@@ -2055,6 +1675,9 @@ exports.runSlaCheck = catchAsync(async (req, res) => {
 exports.updateFollowUp = catchAsync(async (req, res, next) => {
   const c = await findCaseByAnyId(req.params.id);
   if (!c) return next(ApiError.notFound(`Case ${req.params.id} not found`));
+  if (req.user.role === 'doctor' && c.status !== 'finalized') {
+    return next(ApiError.forbidden('Only endorsed reports can be updated by referring doctors.'));
+  }
   const status = String(req.body?.status || '').trim();
   if (!['pending', 'scheduled', 'dismissed'].includes(status)) {
     return next(ApiError.badRequest('status must be pending, scheduled, or dismissed.'));
@@ -2090,7 +1713,8 @@ exports.classifyTags = catchAsync(async (req, res, next) => {
   let ai = false;
   if (azureFindings.isConfigured()) {
     try {
-      labels = await azureFindings.classifySentences(sentences, tagReport.isNormalSentence);
+      const isNormal = await tagReport.normalChecker();
+      labels = await azureFindings.classifySentences(sentences, isNormal);
       ai = true;
     } catch (err) {
       console.warn('[classifyTags] Azure classification failed, using local fallback:', err.message);

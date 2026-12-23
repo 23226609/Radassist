@@ -88,7 +88,7 @@ const chart = {
   ],
 };
 
-state.user = { role: "technician", userId: "u1", name: "Jamie Lee" };
+state.user = { role: "doctor", userId: "d1", name: "Dr. Alex Wong" };
 state.selectedPatientId = "PT-2026-0018";
 api.listPatients = async () => ({
   patients: [{
@@ -137,7 +137,8 @@ test("patient chart shows history, diagnosis and remarks", () => {
   assert.ok(root.textContent.includes("Urgent"));
   assert.ok(root.querySelector("#patient-remarks"), "remarks box missing");
   assert.ok([...root.querySelectorAll("button")].some((b) => b.textContent.trim() === "Save notes"));
-  assert.ok([...root.querySelectorAll("button")].some((b) => b.textContent.trim() === "New case"));
+  assert.ok(![...root.querySelectorAll("button")].some((b) => b.textContent.trim() === "New case"));
+  assert.ok(![...root.querySelectorAll("button")].some((b) => b.textContent.trim() === "Delete"));
 });
 
 test("patient chart lists medicines taken before and given in hospital", () => {
@@ -147,11 +148,6 @@ test("patient chart lists medicines taken before and given in hospital", () => {
   assert.ok(root.textContent.includes("Amoxicillin · 500 mg capsule"));
   assert.ok(root.textContent.includes("three times a day"));
   assert.ok(root.textContent.includes("Dr. Alex Wong"));
-});
-
-test("technicians do not see report findings on the chart", () => {
-  assert.equal(root.querySelector("#patient-findings"), null);
-  assert.ok(!root.textContent.includes("Enlarged heart"));
 });
 
 const box = root.querySelector("#patient-remarks");
@@ -167,18 +163,21 @@ test("saving patient remarks does not send a report", () => {
   assert.equal(saved.reportText, undefined);
 });
 
-state.user = { role: "doctor", userId: "n1", name: "Doctor" };
+state.user = { role: "technician", userId: "u1", name: "Jamie Lee" };
 await renderPatientPage({ target: root });
 
-test("doctors cannot edit patient remarks", () => {
+test("technicians have read-only patient chart without findings", () => {
   assert.equal(root.querySelector("textarea#patient-remarks"), null);
   assert.ok(![...root.querySelectorAll("button")].some((b) => b.textContent.trim() === "Save notes"));
   assert.ok(![...root.querySelectorAll("button")].some((b) => b.textContent.trim() === "New case"));
   assert.ok(![...root.querySelectorAll("button")].some((b) => b.textContent.trim() === "Delete"));
+  assert.equal(root.querySelector("#patient-findings"), null);
+  assert.ok(!root.textContent.includes("Enlarged heart"));
 });
 
 await renderPatientsPage({ target: listRoot });
-test("doctors cannot add patients from the list", () => {
+test("technicians cannot add patients from the list", () => {
+  assert.ok(![...listRoot.querySelectorAll("button")].some((b) => b.textContent.trim() === "Add Patient"));
   assert.ok(![...listRoot.querySelectorAll("button")].some((b) => b.textContent.trim() === "New patient"));
 });
 

@@ -334,6 +334,7 @@ Rules:
 - Use only what the endorsed report states. Never invent or soften a finding.
 - If the report describes a normal study, return a single finding saying so.`;
 
+const THINKING_XML = /<thinking>[\s\S]*?(?:<\/thinking>|$)/gi;
 const THINKING_BLOCK = /(^|\n)([ \t]*#*\s*Thinking\s*:?[ \t]*\n[\s\S]*?)(?=\n[ \t]*#*\s*(?:Findings|Impression|Conclusion|COMMENT|Radiologist remarks|Clinician-added findings)\s*:?[ \t]*\n|$)/gi;
 const REMARKS_BLOCK = /(^|\n)[ \t]*#*\s*Radiologist remarks\s*:?[ \t]*\n[\s\S]*$/i;
 
@@ -342,6 +343,7 @@ const REMARKS_BLOCK = /(^|\n)[ \t]*#*\s*Radiologist remarks\s*:?[ \t]*\n[\s\S]*$
 function withoutThinking(reportText) {
   return String(reportText || '')
     .replace(/\r\n/g, '\n')
+    .replace(THINKING_XML, '')
     .replace(THINKING_BLOCK, '$1')
     .replace(/[ \t]+\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
@@ -568,6 +570,7 @@ abnormal is false when the sentence only says a finding is absent, or says the a
 Do not rewrite, split, or drop a sentence.`;
 
 function applySentenceLabels(sentences, parsed, isNormal = () => false) {
+  const checkNormal = typeof isNormal === 'function' ? isNormal : () => false;
   const list = (Array.isArray(sentences) ? sentences : [])
     .map((s) => String(s || '').replace(/\s+/g, ' ').trim())
     .filter(Boolean);
@@ -579,9 +582,9 @@ function applySentenceLabels(sentences, parsed, isNormal = () => false) {
   }
   return list.map((text, i) => {
     const fromAzure = byN.has(i + 1);
-    let abnormal = fromAzure ? byN.get(i + 1) : !isNormal(text);
+    let abnormal = fromAzure ? byN.get(i + 1) : !checkNormal(text);
     let source = fromAzure ? 'azure' : 'local';
-    if (abnormal && isNormal(text)) {
+    if (abnormal && checkNormal(text)) {
       abnormal = false;
       source = fromAzure ? 'azure-denial' : source;
     }

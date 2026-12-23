@@ -67,7 +67,7 @@ function byPlaceholder(root, text) {
 
 console.log("\n=== new patient ===");
 
-state.user = { role: "technician", userId: "u1", name: "Jamie Lee" };
+state.user = { role: "doctor", userId: "d1", name: "Dr. Alex Wong" };
 const root = document.getElementById("root");
 await renderNewPatientPage({ target: root });
 
@@ -132,9 +132,9 @@ test("asks for first, middle and last name", () => {
 }
 
 {
-  state.user = { role: "doctor", userId: "n1", name: "Doctor" };
+  state.user = { role: "technician", userId: "u1", name: "Jamie Lee" };
   await renderNewPatientPage({ target: root });
-  test("doctors cannot add a patient", () => {
+  test("technicians cannot add a patient", () => {
     assert.ok(root.textContent.includes("You cannot add patients with this account."));
     assert.ok(![...root.querySelectorAll("button")].some((b) => b.textContent.trim() === "Add patient"));
   });

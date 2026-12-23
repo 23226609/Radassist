@@ -22,6 +22,8 @@ const UI = {
     glossary: "Words used in your report",
     follow_up: "Needs follow-up",
     normal: "Normal",
+    summaryTab: "Summary",
+    glossaryTab: "Words used in your report",
     readAloud: "Read aloud",
     stopAloud: "Stop",
     pending: "The plain-language summary is being prepared. Please check again in a minute.",
@@ -44,6 +46,8 @@ const UI = {
     glossary: "報告中的詞語",
     follow_up: "需跟進",
     normal: "正常",
+    summaryTab: "重點摘要",
+    glossaryTab: "報告中的詞語",
     readAloud: "朗讀",
     stopAloud: "停止",
     pending: "白話摘要正在準備中，請稍後再查看。",
@@ -62,6 +66,8 @@ let speakRunId = 0;
 let speakTimer = null;
 let speakOnFinish = null;
 let speakVoicesCleanup = null;
+let summaryTab = "summary";
+let summaryTabCaseId = "";
 
 // Warm up Chrome's asynchronous voice list early so Google Putonghua / UK voices are ready on first click.
 try { window.speechSynthesis?.getVoices?.(); } catch { /* linkedom */ }
@@ -161,7 +167,9 @@ function cleanSpokenSegment(raw, isChinese) {
     s = s
       .replace(/\s*([，、；：。！？])\s*/g, "$1")
       .replace(/[,;:]+/g, "，")
+      .replace(/(\d)\.(\d)/g, "$1\u0000$2")
       .replace(/[.]+/g, "。")
+      .replace(/\u0000/g, ".")
       .replace(/[?!]+/g, (m) => (m.includes("?") ? "？" : "！"))
       .replace(/[，。！？]{2,}/g, (m) => m[m.length - 1]);
     if (!/[。！？]$/.test(s)) s += "。";
@@ -186,7 +194,6 @@ function speechChunks(version, legacy, kind) {
     : [
       ...(version.findings || []).map((f) => f.text),
       version.plain_explanation,
-      ...(version.questions_for_doctor || []),
       version.when_to_seek_help,
     ];
   const chunks = [];
@@ -389,11 +396,16 @@ function modernBody(version, labels, zh) {
       el("h3", { class: "text-xs font-bold uppercase tracking-wider text-ha-blue" }, labels.plain_explanation),
       el("p", { class: "text-slate-800" }, String(version.plain_explanation || ""))
     ),
-    questionsBlock(version, labels),
     el("div", { class: "rounded-lg border-l-4 border-amber-500 bg-amber-50/40 px-4 py-3", dataset: { layPart: "when_to_seek_help" } },
       el("h3", { class: "text-xs font-bold uppercase tracking-wider text-amber-900" }, labels.when_to_seek_help),
       el("p", { class: "mt-1 text-slate-800" }, String(version.when_to_seek_help || ""))
     ),
+    el("p", { id: "lay-summary-disclaimer", class: "border-t border-gray-200 pt-3 text-xs leading-relaxed text-slate-500" }, String(version.disclaimer || ""))
+  );
+}
+
+function glossaryTabBody(version, labels, zh) {
+  return el("div", { id: "lay-summary-body", lang: zh ? "zh-Hant" : "en", class: `mt-4 min-h-0 flex-1 space-y-5 overflow-y-auto pb-2 ${bodyTextClass()} text-slate-800` },
     glossaryBlock(version, labels),
     el("p", { id: "lay-summary-disclaimer", class: "border-t border-gray-200 pt-3 text-xs leading-relaxed text-slate-500" }, String(version.disclaimer || ""))
   );
@@ -426,6 +438,15 @@ export function laySummaryCard({ caseData, lang, onLang, onRefresh, onRewrite, r
   const legacy = isLegacy(version);
   const zh = lang === "traditionalChinese";
   const labels = UI[lang] || UI.english;
+  const cid = String(caseData?.caseId || "");
+  if (cid !== summaryTabCaseId) {
+    summaryTabCaseId = cid;
+    summaryTab = "summary";
+  }
+  const glossaryCount = !legacy && Array.isArray(version?.glossary)
+    ? version.glossary.filter((g) => g?.term && g?.definition).length
+    : 0;
+  if (summaryTab === "glossary" && glossaryCount === 0) summaryTab = "summary";
 
   const fontToggle = el("div", { class: "inline-flex items-center rounded-md border border-gray-300 bg-gray-100 p-0.5 text-xs font-semibold", role: "group", "aria-label": zh ? "字體大小" : "Text size" },
     ...[["base", "A", "lay-font-base"], ["lg", "A+", "lay-font-lg"]].map(([key, label, id]) =>
@@ -494,7 +515,8 @@ export function laySummaryCard({ caseData, lang, onLang, onRefresh, onRewrite, r
 
   let body;
   if (ready) {
-    body = legacy ? legacyBody(version, labels, zh) : modernBody(version, labels, zh);
+    if (legacy) body = legacyBody(version, labels, zh);
+    else body = summaryTab === "glossary" ? glossaryTabBody(version, labels, zh) : modernBody(version, labels, zh);
   } else if (caseData?.laySummaryState === "running") {
     body = el("p", { id: "lay-summary-pending", class: "mt-4 text-sm text-slate-600" },
       labels.pending,
@@ -523,6 +545,28 @@ export function laySummaryCard({ caseData, lang, onLang, onRefresh, onRewrite, r
     )
     : null;
 
+  const tabBar = ready && !legacy && glossaryCount > 0
+    ? el("div", { class: "mt-3 flex shrink-0 gap-1.5 border-b border-gray-200 pb-2", role: "tablist" },
+      ...[
+        ["summary", labels.summaryTab, "lay-tab-summary"],
+        ["glossary", `${labels.glossaryTab} (${glossaryCount})`, "lay-tab-glossary"],
+      ].map(([key, label, id]) =>
+        el("button", {
+          id,
+          type: "button",
+          role: "tab",
+          "aria-selected": summaryTab === key ? "true" : "false",
+          class: `rounded-md px-3 py-1.5 text-xs font-semibold transition ${
+            summaryTab === key
+              ? "bg-ha-blue text-white shadow-sm"
+              : "bg-slate-100 text-slate-600 hover:bg-slate-200 hover:text-slate-900"
+          }`,
+          onClick: () => { summaryTab = key; onLang(lang); },
+        }, label)
+      )
+    )
+    : null;
+
   return el("section", { id: "lay-summary", class: "flex min-h-0 flex-col rounded-lg border border-gray-300 bg-white p-6 shadow-sm" },
     el("div", { class: "flex flex-wrap items-center justify-between gap-2 border-b border-gray-200 pb-3" },
       el("div", { class: "flex flex-wrap items-center gap-2" },
@@ -531,7 +575,8 @@ export function laySummaryCard({ caseData, lang, onLang, onRefresh, onRewrite, r
       ),
       el("div", { class: "flex flex-wrap items-center gap-2" }, fontToggle, showLangToggle ? toggle : null)
     ),
-    audioBar,
+    tabBar,
+    summaryTab === "summary" ? audioBar : null,
     body
   );
 }
@@ -681,7 +726,7 @@ export function endorsedReportCard(caseData, { lang = "english", labels } = {}) 
     : "";
   const line = [reportDate(caseData), by].filter(Boolean).join(" · ");
   const ui = labels || UI[lang] || UI.english;
-  const glossary = caseData?.laySummary?.[lang]?.glossary;
+  const glossary = caseData?.laySummary?.english?.glossary || caseData?.laySummary?.[lang]?.glossary;
   return el("section", { id: "endorsed-report", class: "flex min-h-0 flex-col rounded-lg border border-gray-300 bg-white p-6 shadow-sm" },
     el("div", { class: "border-b border-gray-200 pb-3" },
       el("h2", { class: "text-lg font-bold text-slate-900" }, ui.reportTitle),

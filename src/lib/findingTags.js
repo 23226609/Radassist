@@ -170,8 +170,8 @@ function ensureCtrBox(c, key) {
   return { ...c, findings: [...findingsOf(c), boxRow(tag, boxAroundLine(heart))] };
 }
 
-function applyCtrSentence(c, key) {
-  const policy = getMeasurementPolicy(c);
+function applyCtrSentence(c, key, adjust = null) {
+  const policy = getMeasurementPolicy(c, adjust);
   const measurements = linesOfCase(c).map((m) => (
     m.tagKey === key && (m.kind === "ctr-heart" || m.kind === "ctr-thorax")
       ? applyMagnification(m, policy.showBodyMeasurement ? policy.magnification : null)
@@ -192,7 +192,7 @@ function applyCtrSentence(c, key) {
 }
 
 // The radiologist drew the two diameters. The sentence and its box follow.
-export function setCtr(c, heart, thorax) {
+export function setCtr(c, heart, thorax, adjust = null) {
   let tag = tagsOf(c).find((t) => t.kind === "ctr");
   let next = c;
   if (tag) {
@@ -213,15 +213,15 @@ export function setCtr(c, heart, thorax) {
       { ...thorax, kind: "ctr-thorax", tagKey: tag.key, _id: tmpId() },
     ],
   };
-  return { c: applyCtrSentence(next, tag.key), key: tag.key };
+  return { c: applyCtrSentence(next, tag.key, adjust), key: tag.key };
 }
 
 // The view decides whether the ratio is normal, so it is worded again.
-export function refreshCtr(c) {
+export function refreshCtr(c, adjust = null) {
   const tag = tagsOf(c).find((t) => t.kind === "ctr");
   if (!tag) return c;
   const { heart, thorax } = ctrLines(linesOfCase(c), tag.key);
-  return heart && thorax ? applyCtrSentence(c, tag.key) : c;
+  return heart && thorax ? applyCtrSentence(c, tag.key, adjust) : c;
 }
 
 // ---- a single lesion line

@@ -869,14 +869,17 @@ function layoutPdf(blocks, images) {
     y -= 24;
     idx = 1;
 
-    // Collect top metadata lines (case-id, patient-line, history-line) and fields up to the film/body
+    // Collect top metadata lines (case-id, patient-line, history-line), fields, and any
+    // rasterised non-ASCII metadata blocks up to the film/body so Chinese names/history survive.
     const metaLines = [];
     const fields = [];
+    const metaRaster = [];
     while (idx < blocks.length) {
       const b = blocks[idx];
       if (b.type === "film" || b.type === "section" || b.type === "heading" || b.type === "pagebreak") break;
       if (b.type === "field") fields.push(b);
       else if (b.type === "line" && b.text) metaLines.push(b.text);
+      else if (b.type === "rasterlines" && b.lines?.length) metaRaster.push(...b.lines);
       idx++;
     }
 
@@ -902,7 +905,8 @@ function layoutPdf(blocks, images) {
         if (f.label === "Report title") continue; // Shown as the section heading right below
         for (const w of wrapWidth(`${f.label}: ${f.value}`, 52)) cardRows.push({ text: w, label: f.label });
       }
-      const cardH = Math.max(filmBox.height + 22, cardRows.length * 12.5 + 16);
+      const rasterH = metaRaster.reduce((sum, rl) => sum + (rl.h || 12), 0);
+      const cardH = Math.max(filmBox.height + 22, cardRows.length * 12.5 + rasterH + 16);
 
       // Left metadata card background
       page.ops.push({ kind: "rect", x: PAGE.margin, y: y - cardH, w: leftW, h: cardH, fill: [0.973, 0.980, 0.988], stroke: [0.820, 0.851, 0.890], lw: 0.6 });
@@ -910,6 +914,13 @@ function layoutPdf(blocks, images) {
       for (const r of cardRows) {
         page.ops.push({ kind: "text", text: r.text, font: r.bold ? "F2" : "F1", size: 9, x: PAGE.margin + 9, y: cy, color: [0.118, 0.161, 0.231] });
         cy -= 12.5;
+      }
+      for (const rl of metaRaster) {
+        const scale = Math.min(1, (leftW - 18) / (rl.w || 1));
+        const rw = (rl.w || 1) * scale;
+        const rh = (rl.h || 12) * scale;
+        page.ops.push({ kind: "image", film: rl.film, x: PAGE.margin + 9, y: cy - rh + 8, w: rw, h: rh });
+        cy -= rh;
       }
 
       // Right X-ray frame
@@ -921,12 +932,13 @@ function layoutPdf(blocks, images) {
       page.ops.push({ kind: "image", film, x: imgX, y: imgY, w: filmBox.width, h: filmBox.height });
 
       y -= Math.max(cardH, frameH) + 14;
-    } else if (metaLines.length || fields.length) {
+    } else if (metaLines.length || fields.length || metaRaster.length) {
       // Full-width 2-column metadata card (used by Finding Films variant & Patient PDF)
       const topRows = metaLines.flatMap((ml) => wrapWidth(ml, 92));
       const pairs = [];
       for (let p = 0; p < fields.length; p += 2) pairs.push([fields[p], fields[p + 1]]);
-      const cardH = (topRows.length * 13) + (pairs.length * 13) + (topRows.length && pairs.length ? 18 : 12);
+      const rasterH = metaRaster.reduce((sum, rl) => sum + (rl.h || 12), 0);
+      const cardH = (topRows.length * 13) + (pairs.length * 13) + rasterH + (topRows.length && pairs.length ? 18 : 12);
       page.ops.push({ kind: "rect", x: PAGE.margin, y: y - cardH, w: contentWidth, h: cardH, fill: [0.973, 0.980, 0.988], stroke: [0.820, 0.851, 0.890], lw: 0.6 });
       let cy = y - 14;
       for (const t of topRows) {
@@ -938,6 +950,13 @@ function layoutPdf(blocks, images) {
         if (f1) page.ops.push({ kind: "text", text: `${f1.label}: ${f1.value}`, font: "F1", size: 9, x: PAGE.margin + 10, y: cy, color: [0.118, 0.161, 0.231] });
         if (f2) page.ops.push({ kind: "text", text: `${f2.label}: ${f2.value}`, font: "F1", size: 9, x: PAGE.margin + contentWidth / 2 + 4, y: cy, color: [0.118, 0.161, 0.231] });
         cy -= 13;
+      }
+      for (const rl of metaRaster) {
+        const scale = Math.min(1, (contentWidth - 20) / (rl.w || 1));
+        const rw = (rl.w || 1) * scale;
+        const rh = (rl.h || 12) * scale;
+        page.ops.push({ kind: "image", film: rl.film, x: PAGE.margin + 10, y: cy - rh + 8, w: rw, h: rh });
+        cy -= rh;
       }
       y -= cardH + 14;
     }
@@ -953,13 +972,18 @@ function layoutPdf(blocks, images) {
     else if (b.type === "section") {
       currentSection = b.text;
       if (b.text === "COMMENT") {
-        // Collect all consecutive comment lines to render inside one shaded callout box
+        // Collect consecutive comment text and rasterised non-ASCII lines inside one callout box
         const commentTextLines = [];
-        while (idx + 1 < blocks.length && blocks[idx + 1].type === "line") {
+        const commentRasterLines = [];
+        while (idx + 1 < blocks.length && (blocks[idx + 1].type === "line" || blocks[idx + 1].type === "rasterlines")) {
           idx++;
-          for (const w of wrapWidth(blocks[idx].text, 86)) commentTextLines.push(w);
+          if (blocks[idx].type === "line") {
+            for (const w of wrapWidth(blocks[idx].text, 86)) commentTextLines.push(w);
+          } else if (blocks[idx].lines?.length) {
+            commentRasterLines.push(...blocks[idx].lines);
+          }
         }
-        items.push({ kind: "callout", heading: "COMMENT", lines: commentTextLines });
+        items.push({ kind: "callout", heading: "COMMENT", lines: commentTextLines, rasterLines: commentRasterLines });
       } else {
         items.push({ kind: "section", text: b.text });
       }
@@ -972,7 +996,11 @@ function layoutPdf(blocks, images) {
     } else if (b.type === "pagebreak") {
       items.push({ kind: "break" });
     } else if (b.type === "rasterlines") {
-      for (const line of b.lines) items.push({ kind: "image", film: line.film, w: line.w, h: line.h, gap: b.gap ?? 0 });
+      if (b.origType === "signature") {
+        items.push({ kind: "signoff", doctor: "", rasterLines: b.lines || [], date: b.date || "", endorsed: Boolean(b.endorsed) });
+      } else {
+        for (const line of b.lines) items.push({ kind: "image", film: line.film, w: line.w, h: line.h, gap: b.gap ?? 0 });
+      }
     } else if (b.type === "film") {
       const film = images[k++];
       if (!usable(film, ["jpg"])) continue;
@@ -996,8 +1024,14 @@ function layoutPdf(blocks, images) {
     if (it.kind === "image") return it.h + (it.gap ?? 8);
     if (it.kind === "spacer") return it.h;
     if (it.kind === "section") return 18;
-    if (it.kind === "callout") return 26 + it.lines.length * 13;
-    if (it.kind === "signoff") return 42;
+    if (it.kind === "callout") {
+      const rH = (it.rasterLines || []).reduce((sum, rl) => sum + (rl.h || 12), 0);
+      return 26 + Math.max(1, it.lines.length) * 13 + rH;
+    }
+    if (it.kind === "signoff") {
+      const rH = (it.rasterLines || []).reduce((sum, rl) => sum + (rl.h || 12), 0);
+      return 42 + (rH ? Math.max(0, rH - 12) : 0);
+    }
     return leadingOf(it.size);
   };
 
@@ -1031,7 +1065,9 @@ function layoutPdf(blocks, images) {
         y -= 15;
       }
     } else if (it.kind === "callout") {
-      const boxH = 22 + Math.max(1, it.lines.length) * 13.5;
+      const rLines = it.rasterLines || [];
+      const rH = rLines.reduce((sum, rl) => sum + (rl.h || 12), 0);
+      const boxH = 22 + Math.max(rLines.length ? 0 : 1, it.lines.length) * 13.5 + rH;
       page.ops.push({ kind: "rect", x: PAGE.margin, y: y - boxH, w: contentWidth, h: boxH, fill: [0.937, 0.965, 1.000] });
       page.ops.push({ kind: "rect", x: PAGE.margin, y: y - boxH, w: 3, h: boxH, fill: [0.035, 0.392, 0.663] });
       page.ops.push({ kind: "text", text: it.heading, font: "F2", size: 9.5, x: PAGE.margin + 10, y: y - 12, color: [0.035, 0.392, 0.663] });
@@ -1040,16 +1076,38 @@ function layoutPdf(blocks, images) {
         page.ops.push({ kind: "text", text: ln, font: "F2", size: 10, x: PAGE.margin + 10, y: cy, color: [0.059, 0.090, 0.165] });
         cy -= 13.5;
       }
+      for (const rl of rLines) {
+        const scale = Math.min(1, (contentWidth - 20) / (rl.w || 1));
+        const rw = (rl.w || 1) * scale;
+        const rh = (rl.h || 12) * scale;
+        page.ops.push({ kind: "image", film: rl.film, x: PAGE.margin + 10, y: cy - rh + 8, w: rw, h: rh });
+        cy -= rh;
+      }
       y -= boxH + 8;
     } else if (it.kind === "signoff") {
       y -= 6;
       page.ops.push({ kind: "line", x1: PAGE.margin, y1: y, x2: PAGE.width - PAGE.margin, y2: y, color: [0.80, 0.84, 0.88], lw: 0.75 });
       y -= 14;
-      page.ops.push({ kind: "text", text: `Reported by: ${it.doctor}`, font: "F2", size: 10, x: PAGE.margin, y, color: [0.059, 0.090, 0.165] });
-      if (it.date) {
-        page.ops.push({ kind: "text", text: `Date: ${it.date}`, font: "F1", size: 9.5, x: PAGE.width - PAGE.margin - 115, y, color: [0.278, 0.333, 0.412] });
+      if (it.rasterLines?.length) {
+        let sy = y;
+        for (const rl of it.rasterLines) {
+          const scale = Math.min(1, (contentWidth - 130) / (rl.w || 1));
+          const rw = (rl.w || 1) * scale;
+          const rh = (rl.h || 12) * scale;
+          page.ops.push({ kind: "image", film: rl.film, x: PAGE.margin, y: sy - rh + 8, w: rw, h: rh });
+          sy -= rh;
+        }
+        if (it.date) {
+          page.ops.push({ kind: "text", text: `Date: ${it.date}`, font: "F1", size: 9.5, x: PAGE.width - PAGE.margin - 115, y, color: [0.278, 0.333, 0.412] });
+        }
+        y = sy - 6;
+      } else {
+        page.ops.push({ kind: "text", text: `Reported by: ${it.doctor}`, font: "F2", size: 10, x: PAGE.margin, y, color: [0.059, 0.090, 0.165] });
+        if (it.date) {
+          page.ops.push({ kind: "text", text: `Date: ${it.date}`, font: "F1", size: 9.5, x: PAGE.width - PAGE.margin - 115, y, color: [0.278, 0.333, 0.412] });
+        }
+        y -= 18;
       }
-      y -= 18;
       page.ops.push({ kind: "line", x1: PAGE.margin, y1: y, x2: PAGE.margin + 180, y2: y, color: [0.58, 0.64, 0.72], lw: 0.6 });
       page.ops.push({ kind: "text", text: "Signature", font: "F1", size: 8, x: PAGE.margin, y: y - 10, color: [0.45, 0.50, 0.58] });
       y -= 16;
@@ -1176,7 +1234,9 @@ export function openPreviewWindow() {
   try {
     win.document.title = "Preparing report…";
     win.document.body.innerHTML = '<p style="font:14px system-ui,sans-serif;color:#334155;padding:24px">Preparing the PDF preview…</p>';
-  } catch { /* a PDF from an earlier preview is still showing */ }
+  } catch {
+    try { win.location.replace("about:blank"); } catch { /* ignore */ }
+  }
   try { win.focus(); } catch { /* some browsers refuse focus */ }
   return win;
 }
@@ -1189,5 +1249,5 @@ export async function previewReportPdf(c, win, variant = "plain") {
   }
   const url = URL.createObjectURL(await reportPdfBlob(c, variant));
   win.location.href = url;
-  setTimeout(() => URL.revokeObjectURL(url), 60000);
+  setTimeout(() => URL.revokeObjectURL(url), 10 * 60 * 1000);
 }

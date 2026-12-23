@@ -169,6 +169,8 @@ export const api = {
     request("POST", `/cases/${encodeURIComponent(id)}/summarise-findings`),
   summariseDiagnosis: (id) =>
     request("POST", `/cases/${encodeURIComponent(id)}/summarise-diagnosis`),
+  classifyTags: (id, sentences) =>
+    request("POST", `/cases/${encodeURIComponent(id)}/classify-tags`, { sentences }),
   secondOpinion: (id, sepsisScreen = null) =>
     request("POST", `/cases/${encodeURIComponent(id)}/second-opinion`, { sepsisScreen }),
   // The agent's supporting evidence for the Second Reader's diagnosis. No notify: that is never asked for here.
